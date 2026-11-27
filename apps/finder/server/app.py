@@ -4,7 +4,7 @@
     POST   /api/folder              {"parent", "name"}: make a new (output) folder
     GET    /api/default-output?source=  the output folder a new project gets: <output_root>/<folder's name>
     GET    /api/projects            every project: name, source, output, and whether both folders are still there
-    POST   /api/projects            {"name", "source", "output", "old_name"?}: add or change one
+    POST   /api/projects            {"name", "source", "output", "old_name"?, "skip"?}: add or change one
     DELETE /api/projects/{name}     forget one (its output folder is left alone)
     POST   /api/projects/{name}/build  start building its notes (one build at a time)
     GET    /api/build               the build: state, done/total, made, unchanged, current file, left out, errors
@@ -45,6 +45,7 @@ class ProjectBody(BaseModel):
     source: str
     output: str
     old_name: str = ""
+    skip: list[str] | str = []  # the project's own skips: paths inside its folder, one per entry or line
 
 
 def _run(fn, *args):
@@ -76,7 +77,7 @@ def list_projects():
 
 @app.post("/api/projects")
 def save_project(body: ProjectBody):
-    return _run(projects.save, body.name, body.source, body.output, body.old_name)
+    return _run(projects.save, body.name, body.source, body.output, body.old_name, body.skip)
 
 
 @app.delete("/api/projects/{name}")

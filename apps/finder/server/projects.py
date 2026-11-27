@@ -97,12 +97,14 @@ def all_projects() -> list[dict]:
             built = json.loads((Path(p["output"]) / "finder.json").read_text()).get("built")
         except (OSError, ValueError):
             built = None
-        out.append({**p, "source_ok": Path(p["source"]).is_dir(), "output_ok": Path(p["output"]).is_dir(),
+        out.append({"skip": [], **p, "source_ok": Path(p["source"]).is_dir(), "output_ok": Path(p["output"]).is_dir(),
                     "built": built})
     return out
 
 
-def save(name: str, source: str, output: str, old_name: str = "") -> dict:
+def save(name: str, source: str, output: str, old_name: str = "", skip=None) -> dict:
+    from .notes import clean_skips
+
     name = re.sub(r"\s+", " ", (name or "").strip())
     if not name:
         raise ProjectError("Give the project a name.")
@@ -138,11 +140,15 @@ def save(name: str, source: str, output: str, old_name: str = "") -> dict:
     elif any(e for e in out.iterdir() if not e.name.startswith(".")):
         raise ProjectError("Pick an empty output folder (or make a new one), so nothing in it gets mixed up.")
 
-    project = {"name": name, "source": str(src), "output": str(out)}
+    project = {"name": name, "source": str(src), "output": str(out), "skip": clean_skips(skip)}
     items = [p for p in items if p["name"] != keep] + [project]
     _write(sorted(items, key=lambda p: p["name"].lower()))
-    marker.write_text(json.dumps({"finder": 1, "name": name, "source": str(src),
-                                  "saved": time.strftime("%Y-%m-%d %H:%M:%S"), "built": None}, indent=2) + "\n")
+    try:
+        data = json.loads(marker.read_text())  # keep when it was last built
+    except (OSError, ValueError):
+        data = {"finder": 1, "built": None}
+    data.update(name=name, source=str(src), skip=project["skip"], saved=time.strftime("%Y-%m-%d %H:%M:%S"))
+    marker.write_text(json.dumps(data, indent=2) + "\n")
     return project
 
 

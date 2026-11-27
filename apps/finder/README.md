@@ -17,6 +17,9 @@ python3 start.py            # makes .venv, installs requirements, starts on port
   `output_root` (`~/Documents/Finder`) / the folder's name (`-2`, `-3` ... if another folder of that name has it), made on
   save. Kept in `server/projects.local.json` (never
   committed). Saving one writes `<output>/finder.json` saying what the folder is the index of.
+- **Skip:** each project can skip folders or files of its own (paths inside its folder, one per line; `*` patterns
+  work), on top of the settings' `skip` and `skip_ext`. Kept with the project and in `finder.json`. Skipped files'
+  notes are removed on the next build.
 - **The picker** shows the folders in `folders` (`server/settings.local.json`; Desktop and Documents if none), skips
   the names in `skip`, and can make a new output folder.
 - **Rules:** the output folder must be empty (or already this project's), and neither folder may be inside the other.

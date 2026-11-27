@@ -104,6 +104,7 @@ function showPicked() {
 function resetForm() {
   Object.assign(form, { source: "", output: "", editing: "", autoOutput: false, autoName: false });
   $("name").value = "";
+  $("skip").value = "";
   $("form-title").textContent = "New project";
   $("cancel-edit").hidden = true;
   showPicked();
@@ -145,7 +146,8 @@ $("form").addEventListener("submit", async (event) => {
   try {
     await api("api/projects", {
       method: "POST",
-      body: JSON.stringify({ name: $("name").value, source: form.source, output: form.output, old_name: form.editing }),
+      body: JSON.stringify({ name: $("name").value, source: form.source, output: form.output, old_name: form.editing,
+        skip: $("skip").value }),
     });
     resetForm();
     await loadProjects();
@@ -161,6 +163,10 @@ function card(p) {
   el.querySelector(".name").textContent = p.name;
   el.querySelector(".source").textContent = tilde(p.source);
   el.querySelector(".output").textContent = tilde(p.output);
+  if (p.skip?.length) {
+    el.querySelector(".skip-list").textContent = p.skip.join(", ");
+    el.querySelector(".skips").hidden = false;
+  }
   el.querySelector(".built").textContent = p.built ? `Last built ${p.built}` : "Not built yet";
   const build = el.querySelector(".build");
   build.disabled = !(p.source_ok && p.output_ok);
@@ -181,6 +187,7 @@ function card(p) {
   el.querySelector(".edit").addEventListener("click", () => {
     Object.assign(form, { source: p.source, output: p.output, editing: p.name });
     $("name").value = p.name;
+    $("skip").value = (p.skip || []).join("\n");
     $("form-title").textContent = `Change ${p.name}`;
     $("cancel-edit").hidden = false;
     showPicked();

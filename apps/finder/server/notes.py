@@ -5,6 +5,7 @@ One build at a time, in a background thread; the page follows it with GET /api/b
 holds its current hash is skipped, so building again only does what changed.
 """
 
+import fnmatch
 import hashlib
 import json
 import os
@@ -40,17 +41,42 @@ def _skip_dir(name: str, cfg: dict) -> bool:
             or any(name.startswith(s) for s in cfg.get("skip_starting", [])))
 
 
-def files_in(source: Path, cfg: dict) -> tuple[list[Path], list[dict]]:
-    """The files to make notes for, and the ones left out (with why), both sorted by path."""
+def skipped_by_project(rel: str, skip: list[str]) -> bool:
+    """A project's own skips: paths inside its folder (a folder skips everything in it); * patterns work too."""
+    for s in skip:
+        if rel == s or rel.startswith(s + "/") or ("*" in s and fnmatch.fnmatch(rel, s)):
+            return True
+    return False
+
+
+def clean_skips(raw) -> list[str]:
+    """One path per entry (or per line), inside the indexed folder: no leading ./ or /, no trailing /."""
+    lines = raw.splitlines() if isinstance(raw, str) else list(raw or [])
+    out = []
+    for line in lines:
+        s = str(line).strip().strip("/")
+        s = s[2:] if s.startswith("./") else s
+        if s and ".." not in s.split("/") and s not in out:
+            out.append(s)
+    return out
+
+
+def files_in(source: Path, cfg: dict, skip: list[str] = ()) -> tuple[list[Path], list[dict]]:
+    """The files to make notes for, and the ones left out (with why), both sorted by path. skip: the project's
+    own skips (see skipped_by_project): left out quietly, like the settings' skips."""
     keep, left = [], []
+    skip = list(skip)
     skip_ext = {e.lower() for e in cfg.get("skip_ext", [])}
     max_bytes = int(cfg.get("max_file_kb", 512)) * 1024
     for dirpath, dirnames, filenames in os.walk(source):
-        dirnames[:] = sorted(d for d in dirnames if not _skip_dir(d, cfg))
+        here = Path(dirpath).relative_to(source)
+        dirnames[:] = sorted(d for d in dirnames if not _skip_dir(d, cfg)
+                             and not skipped_by_project(str(here / d) if str(here) != "." else d, skip))
         for name in sorted(filenames):
             path = Path(dirpath) / name
             rel = str(path.relative_to(source))
-            if name.startswith(".") or path.suffix.lower() in skip_ext or name in skip_ext:
+            if (name.startswith(".") or path.suffix.lower() in skip_ext or name in skip_ext
+                    or skipped_by_project(rel, skip)):
                 continue  # quietly: pictures, models and the like are expected
             try:
                 size = path.stat().st_size
@@ -203,17 +229,17 @@ class Build:
                       "made": 0, "vectors_done": 0, "vectors_total": 0, "vectors_made": 0,
                       "unchanged": 0, "current": "", "left_out": [], "errors": [], "started": time.time(),
                       "finished": None}
-        self.thread = threading.Thread(target=self._run, args=(source, output), daemon=True)
+        self.thread = threading.Thread(target=self._run, args=(source, output, project.get("skip", [])), daemon=True)
         self.thread.start()
         return self.view()
 
     def request_stop(self) -> None:
         self.stop.set()
 
-    def _run(self, source: Path, output: Path) -> None:
+    def _run(self, source: Path, output: Path, skip: list[str]) -> None:
         cfg = settings.load()
         try:
-            files, left = files_in(source, cfg)
+            files, left = files_in(source, cfg, skip)
             self._set(state="building", total=len(files), left_out=left)
             self._tidy(output, {str(p.relative_to(source)) for p in files})
             with httpx.Client(timeout=httpx.Timeout(10.0, read=600.0)) as client:

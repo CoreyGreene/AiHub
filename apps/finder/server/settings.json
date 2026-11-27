@@ -7,8 +7,8 @@
   "_output_root": "Where output folders go by default: one per project, named after the folder it indexes (made when the project is saved).",
   "output_root": "~/Documents/Finder",
 
-  "_skip": "Folder names never shown in the picker or read when indexing.",
-  "skip": [".git", "node_modules", ".venv", "__pycache__", "build", "DerivedData"],
+  "_skip": "Folder names never shown in the picker or read when indexing (bin and obj: .NET build output). Each project can skip more of its own folders too.",
+  "skip": [".git", "node_modules", ".venv", "__pycache__", "build", "DerivedData", "bin", "obj"],
 
   "_skip_starting": "Folder names starting with any of these are skipped too (build-gcc, build-floatcheck ...).",
   "skip_starting": ["build"],
@@ -16,7 +16,7 @@
   "_skip_ext": "File endings never read: pictures, models, sound, archives and the like.",
   "skip_ext": [".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".icns", ".psd", ".glb", ".gltf", ".fbx", ".obj", ".blend",
                ".wav", ".mp3", ".ogg", ".mp4", ".mov", ".zip", ".gz", ".tar", ".dmg", ".pdf", ".safetensors", ".bin",
-               ".gguf", ".npz", ".sqlite", ".db", ".lock", ".DS_Store"],
+               ".gguf", ".npz", ".sqlite", ".db", ".lock", ".DS_Store", ".mtl"],
 
   "_max_file_kb": "Bigger files are skipped (generated tables, logs).",
   "max_file_kb": 512,

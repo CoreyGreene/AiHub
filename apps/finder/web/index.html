@@ -60,6 +60,11 @@
           <button class="button small" id="pick-output" type="button">Pick</button>
         </div>
       </div>
+      <label class="field">
+        <span>Skip <span class="muted small">(optional: folders or files inside it, one per line, e.g. docs/old or
+          *.log)</span></span>
+        <textarea id="skip" rows="3" spellcheck="false" placeholder="data/animations"></textarea>
+      </label>
       <div class="row">
         <button class="button primary" id="save" type="submit">Save</button>
         <button class="button" id="cancel-edit" type="button" hidden>Cancel</button>
@@ -72,6 +77,7 @@
       <h2 class="name"></h2>
       <p class="small"><span class="muted">Indexes</span> <span class="source"></span></p>
       <p class="small"><span class="muted">Output</span> <span class="output"></span></p>
+      <p class="small skips" hidden><span class="muted">Skips</span> <span class="skip-list"></span></p>
       <p class="small muted built"></p>
       <p class="note small missing" hidden></p>
       <div class="row wrap">
