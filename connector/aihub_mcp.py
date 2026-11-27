@@ -1,4 +1,4 @@
-"""AiHub's MCP connector: lets Claude (or any MCP client) use Image AI and 3D AI on this computer.
+"""AiHub's MCP connector: lets Claude (or any MCP client) use Image AI, 3D AI and Finder AI on this computer.
 
 A small program the client starts itself and talks to over stdin/stdout (MCP's "stdio" kind). All it does is
 call AiHub's own API (http://localhost:8000, or AIHUB_URL): the same queues the pages use, so the user sees
@@ -10,7 +10,8 @@ Code AI has its own connector (apps/code/connector).
     Tools: aihub_status,
            image_themes, image_make, image_job, image_workflow_run, image_workflow_status,
            image_staging, image_save_pictures, image_approve,
-           mesh_make, mesh_bulk, mesh_status, mesh_models
+           mesh_make, mesh_bulk, mesh_status, mesh_models,
+           finder_projects, finder_search
 """
 
 from __future__ import annotations
@@ -228,6 +229,51 @@ def mesh_models(search: str = "") -> str:
                      for m in models) or "No models."
 
 
+# ---------- Finder AI ----------
+
+def finder_projects() -> str:
+    projects = api("finder", "GET", "api/projects")["projects"]
+    return "\n".join(f"{p['name']}: indexes {p['source']}"
+                     + (f", built {p['built']}" if p.get("built") else ", not built yet")
+                     for p in projects) or "No Finder projects yet: the user makes them on Finder AI's page."
+
+
+def _finder_project(project: str, folder: str) -> dict:
+    """The project by name; else the one whose indexed folder holds `folder` (the deepest); else the only one."""
+    projects = [p for p in api("finder", "GET", "api/projects")["projects"] if p.get("built")]
+    if project:
+        found = next((p for p in projects if p["name"].lower() == project.lower()), None)
+        if not found:
+            raise ApiError(f"No built Finder project called {project}. finder_projects lists them.")
+        return found
+    if folder:
+        where = Path(folder).expanduser().resolve()
+        holding = [p for p in projects if where == Path(p["source"]) or Path(p["source"]) in where.parents
+                   or where in Path(p["source"]).parents]
+        if holding:
+            return max(holding, key=lambda p: len(p["source"]))
+    if len(projects) == 1:
+        return projects[0]
+    raise ApiError("Say which project (or give a folder inside one). finder_projects lists them."
+                   if projects else "No built Finder projects yet: the user builds them on Finder AI's page.")
+
+
+def finder_search(question: str, project: str = "", folder: str = "", limit: int = 10, check: bool = False) -> str:
+    p = _finder_project(project, folder)
+    q = urllib.parse.urlencode({"q": question, "limit": int(limit or 10), "check": str(bool(check)).lower()})
+    found = api("finder", "GET", f"api/projects/{_q(p['name'])}/search?{q}")
+    lines = [f"Finder: {p['name']} ({p['source']}), best first"
+             + ("; Gemma checked the top 5" if found["checked"] else "; best guesses (scores can't say 'no match')")]
+    if found["checked"] and not any(r.get("fits") for r in found["results"]):
+        lines.append("No good match: none of the top files fit.")
+    for r in found["results"]:
+        mark = " [fits]" if r.get("fits") else " [doesn't fit]" if r.get("fits") is False else ""
+        where = f"{p['source']}/{r['path']}" + (f" (lines {r['lines']})" if r["lines"] else "")
+        summary = r["note"].split("Key words:")[0].strip().replace("\n", " ")
+        lines.append(f"- {where}{mark} meaning {r['meaning']:.2f}{' + words' if r['words'] else ''}\n  {summary}")
+    return "\n".join(lines)
+
+
 # ---------- what Claude sees ----------
 
 S, N, B, A = {"type": "string"}, {"type": "number"}, {"type": "boolean"}, {"type": "array"}
@@ -269,6 +315,15 @@ TOOLS = [
          "wait_seconds waits until the queue is empty (up to 10 minutes per call).", {"wait_seconds": N}),
     tool("mesh_models", mesh_models, "Models in the 3D Library (optionally only names containing a search word).",
          {"search": S}),
+    tool("finder_projects", finder_projects, "Finder AI's projects: which folders (codebases) are indexed, and when "
+         "each was last built."),
+    tool("finder_search", finder_search, "Ask Finder AI which files a task or question is about, before reading "
+         "around a codebase. It searches short notes written about every file, by meaning and by words, so plain "
+         "words work ('planet rotation', 'how the radio talks to goblins'). Gives full paths, best first, with each "
+         "file's note. project: its name; or folder: a folder inside the indexed one (e.g. the repo you're in); "
+         "neither works when there's one project. check: have the local model confirm which really fit (slower; "
+         "use it when you need to know there's no match). Notes can be out of date by a day's changes.",
+         {"question": S, "project": S, "folder": S, "limit": N, "check": B}, ("question",)),
 ]
 BY_NAME = {t["name"]: t for t in TOOLS}
 
@@ -295,8 +350,10 @@ def handle(msg: dict):
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "aihub", "version": "1.0"},
             "instructions": "AI Hub runs the user's own AI tools on their Mac: Image AI (pictures from themes, "
-                            "Staging, Library) and 3D AI (pictures into GLB models). Its queues are shared with the "
-                            "pages the user watches. Check pictures before approving them.",
+                            "Staging, Library), 3D AI (pictures into GLB models) and Finder AI (which files of an "
+                            "indexed codebase a task is about: try finder_search before searching a big repo by "
+                            "hand). Its queues are shared with the pages the user watches. Check pictures before "
+                            "approving them.",
         })
     if method == "ping":
         return reply(msg_id, {})

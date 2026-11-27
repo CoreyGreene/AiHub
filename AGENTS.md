@@ -16,7 +16,6 @@ the top of every page shows which tools are running, how much memory each uses, 
 | Movie AI | `apps/movie` | Short videos with sound (LTX-2.5 on the Mac; Wan), from a prompt or a start picture |
 | Talk | `apps/talk` | Talk with your local AI: it hears (Whisper), thinks (Code AI's model), does things and answers out loud; Always listening for a wake word on the Mac. Also the 🎤 buttons' hearing |
 | Lights AI | `apps/lights` | The HALO Home lights over Bluetooth: on, off, brightness, warm/cool, per light, group or all; Talk uses it |
-| Finder AI | `apps/finder` | Index a folder (a short note per file, searchable by meaning) and ask which files a task is about; being built, see its `PLAN.md` |
 
 Each tool came from its own repo, history and all (`git subtree`), and keeps its own `AGENTS.md` and `README.md`.
 

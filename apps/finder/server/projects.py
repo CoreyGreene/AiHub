@@ -119,6 +119,45 @@ def save(name: str, source: str, output: str, old_name: str = "") -> dict:
     return project
 
 
+def find(name: str) -> dict:
+    found = next((p for p in all_projects() if p["name"] == name), None)
+    if found is None:
+        raise ProjectError(f"No project called {name}.")
+    return found
+
+
+def file_in(project: dict, rel: str) -> Path:
+    """A file of the project's indexed folder, by its path there; never anything outside it."""
+    source = Path(project["source"]).resolve()
+    path = (source / rel).resolve()
+    if source not in path.parents or not path.is_file():
+        raise ProjectError(f"{rel} isn't in {project['name']} any more.")
+    return path
+
+
+def open_file(project: dict, rel: str, line: int = 1) -> None:
+    """Open the file on this Mac: open_command if set, else the Mac's own app for it."""
+    import subprocess
+
+    path = file_in(project, rel)
+    command = settings.load().get("open_command") or []
+    if command:
+        args = [a.replace("{path}", str(path)).replace("{line}", str(max(line, 1))) for a in command]
+    else:
+        args = ["open", str(path)]
+    try:
+        subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as err:
+        raise ProjectError(f"Couldn't open it ({args[0]}): {err.strerror or err}.")
+
+
+def reveal(project: dict, rel: str) -> None:
+    """Show the file in the Mac's Finder."""
+    import subprocess
+
+    subprocess.Popen(["open", "-R", str(file_in(project, rel))])
+
+
 def remove(name: str) -> None:
     """Forget a project. Its output folder is left as it is."""
     items = _read()

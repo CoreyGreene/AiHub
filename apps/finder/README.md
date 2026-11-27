@@ -48,6 +48,15 @@ python3 start.py            # makes .venv, installs requirements, starts on port
 - **Scores can't say "no match"** (an unrelated question can out-score a weak real one), so **check** has Code AI's
   model (`note_model`) read the top 5 notes and say which fit; none fit = "No good match".
 
+## Open, and the connector (step 6)
+
+- Each result has **Open** (`open_command` in settings, with `{path}` and `{line}`; this Mac's
+  `settings.local.json` uses VS Code at the piece's first line; empty = the Mac's own app), **Show in Finder** and
+  **Copy path**. Only files inside the project's indexed folder can be opened.
+- AiHub's connector (`connector/aihub_mcp.py`) has `finder_projects` and `finder_search` (question, and project or
+  a folder inside one, limit, check): full paths, best first, each with its note, so Claude and other models can
+  start from the right files.
+
 ## API
 
 | | |
@@ -60,4 +69,5 @@ python3 start.py            # makes .venv, installs requirements, starts on port
 | `POST /api/projects/{name}/build` | start building its notes |
 | `GET /api/build` | the build: state, done/total, made, unchanged, current file, left out, problems |
 | `POST /api/build/stop` | stop after the file it's on |
+| `POST /api/projects/{name}/open` | `{path, line?, reveal?}`: open one of its files on this Mac, or show it in Finder |
 | `GET /api/projects/{name}/search?q=&limit=10&check=false` | files best first; `check=true`: Gemma marks which fit |

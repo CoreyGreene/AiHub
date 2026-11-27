@@ -8,6 +8,8 @@
     POST   /api/projects/{name}/build  start building its notes (one build at a time)
     GET    /api/build               the build: state, done/total, made, unchanged, current file, left out, errors
     POST   /api/build/stop          stop it after the file it's on
+    POST   /api/projects/{name}/open    {"path", "line"?, "reveal"?}: open one of its files on this Mac (or show it
+                                    in the Mac's Finder)
     GET    /api/projects/{name}/search?q=&limit=10&check=false
                                     files best first: path, score, meaning, words (a keyword hit), lines, note;
                                     check=true: Code AI's model reads the top 5 and marks which fit
@@ -29,6 +31,12 @@ app = FastAPI()
 class FolderBody(BaseModel):
     parent: str
     name: str
+
+
+class OpenBody(BaseModel):
+    path: str
+    line: int = 1
+    reveal: bool = False
 
 
 class ProjectBody(BaseModel):
@@ -91,6 +99,14 @@ def build_state():
 def stop_build():
     notes.build.request_stop()
     return notes.build.view()
+
+
+@app.post("/api/projects/{name}/open")
+def open_in_editor(name: str, body: OpenBody):
+    project = _run(projects.find, name)
+    _run(projects.reveal if body.reveal else projects.open_file, project, body.path,
+         *([] if body.reveal else [body.line]))
+    return {"ok": True}
 
 
 @app.get("/api/projects/{name}/search")

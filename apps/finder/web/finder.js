@@ -270,7 +270,10 @@ $("build-stop").addEventListener("click", async () => {
 
 // ---- Search ----
 
+let knownProjects = [];
+
 function fillProjectChoice(projects) {
+  knownProjects = projects;
   const select = $("search-project");
   const was = select.value || localStorage.getItem("finder-search-project") || "";
   select.innerHTML = "";
@@ -279,7 +282,38 @@ function fillProjectChoice(projects) {
   $("search").hidden = !select.options.length;
 }
 
-function resultItem(r) {
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    // http from the phone has no clipboard API: fall back to a hidden box
+    const box = Object.assign(document.createElement("textarea"), { value: text });
+    document.body.append(box);
+    box.select();
+    document.execCommand("copy");
+    box.remove();
+  }
+}
+
+function actionButton(label, onClick) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "button";
+  b.textContent = label;
+  b.addEventListener("click", async () => {
+    try {
+      await onClick();
+      const was = b.textContent;
+      b.textContent = "✓";
+      setTimeout(() => (b.textContent = was), 1200);
+    } catch (err) {
+      $("search-line").textContent = err.message;
+    }
+  });
+  return b;
+}
+
+function resultItem(r, project) {
   const li = document.createElement("li");
   if (r.fits === true) li.className = "fits";
   if (r.fits === false) li.className = "no-fit";
@@ -299,6 +333,16 @@ function resultItem(r) {
     b.textContent = "fits";
     li.append(b);
   }
+  const where = `api/projects/${encodeURIComponent(project.name)}/open`;
+  const line = parseInt(r.lines, 10) || 1;
+  const actions = document.createElement("div");
+  actions.className = "result-actions";
+  actions.append(
+    actionButton("Open", () => api(where, { method: "POST", body: JSON.stringify({ path: r.path, line }) })),
+    actionButton("Show in Finder", () => api(where, { method: "POST", body: JSON.stringify({ path: r.path, reveal: true }) })),
+    actionButton("Copy path", () => copyText(`${project.source}/${r.path}`)),
+  );
+  li.append(actions);
   const more = document.createElement("details");
   more.innerHTML = "<summary>Its note</summary><p></p>";
   more.querySelector("p").textContent = r.note;
@@ -324,7 +368,8 @@ $("search").addEventListener("submit", async (event) => {
       found.checked ? (fitting ? `${fitting} file${fitting === 1 ? "" : "s"} fit, best first.` :
         "No good match: Gemma says none of the top files fit. The closest are below.") :
       "Best guesses, best first. Scores can't tell a weak match from none: tick the check to be sure.";
-    for (const r of found.results) $("results").append(resultItem(r));
+    const project = knownProjects.find((p) => p.name === name) || { name, source: "" };
+    for (const r of found.results) $("results").append(resultItem(r, project));
   } catch (err) {
     line.textContent = err.message;
   } finally {
