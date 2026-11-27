@@ -40,6 +40,7 @@ class Listener:
         self._floor = 200.0  # the room's own loudness (int16 RMS), followed while waiting
         self._wake_checks = 0
         self._wake_result = ""
+        self.voice = 0.0  # how loud her voice is right now (what's playing), for Octavia on the desktop
         self._echo = 0.1  # how loud her voice is in the mic, per bit of loudness played (learned as she talks)
 
     # ---------- on and off ----------
@@ -219,6 +220,8 @@ class Listener:
                     give_up = time.time() + s["follow_up_seconds"]
                     self.state = "listening"
 
+            self.voice = answer.level_now() if answer and answer.playing else 0.0
+
             # --- your voice
             if frame is not None:
                 rms = float(np.sqrt(np.mean(frame.astype(np.float32) ** 2)))
@@ -288,6 +291,7 @@ class Listener:
         if answer:
             stop_playing()
             history += answer.cancel(self)
+        self.voice = 0.0
         _chime(up=False)
         self._drain()
 

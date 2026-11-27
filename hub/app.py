@@ -6,6 +6,7 @@ that isn't running starts it; the page waits, then shows the tool.
 """
 
 import asyncio
+import json
 import html
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -17,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
-from . import apps, settings
+from . import apps, avatar, settings
 
 WEB = Path(__file__).resolve().parent / "web"
 BAR = b'<script src="/hub/bar.js" defer></script>'
@@ -59,7 +60,7 @@ def tiles():
 
 @app.get("/hub/api/status")
 def status():
-    return apps.status()
+    return {**apps.status(), "pages": settings.get().get("pages", [])}
 
 
 def _app_or_404(app_id: str) -> dict:
@@ -96,6 +97,80 @@ def stop(app_id: str):
     tool = _app_or_404(app_id)
     apps.stop(tool)
     return {"state": apps.state(tool)}
+
+
+@app.get("/hub/api/avatar")
+def avatar_info():
+    """The assistant on the desktop: her 3D model (and the others to pick from), how tall, how lively."""
+    return avatar.info()
+
+
+class AvatarRequest(BaseModel):
+    model: str | None = None  # a GLB file in her folder
+    height_px: int | None = None
+    lively: str | None = None  # still / calm / lively
+    mouth: dict | None = None  # where her mouth is on this model (the viewer's Mark her mouth)
+
+
+@app.post("/hub/api/avatar")
+def avatar_change(req: AvatarRequest):
+    """Change her (the AI Assistant page, the Mac app's menu). Her window picks it up within a few seconds."""
+    try:
+        return avatar.change(req.model, req.height_px, req.lively, req.mouth)
+    except ValueError as err:
+        raise HTTPException(400, str(err)) from err
+
+
+@app.get("/hub/api/avatar/model")
+async def avatar_model():
+    path = await asyncio.to_thread(avatar.light_copy)  # the first time makes the lighter copy (a few seconds)
+    if path is None:
+        raise HTTPException(404, "Octavia's model isn't there (avatar in hub/settings.json).")
+    return FileResponse(path, media_type="model/gltf-binary", headers={"cache-control": "no-cache"})
+
+
+class GoRequest(BaseModel):
+    place: str  # left / right / middle / other_monitor
+
+
+@app.post("/hub/api/avatar/go")
+async def avatar_go(req: GoRequest):
+    """Send her somewhere on the desktop (Talk's go_to, the AI Assistant page's buttons): her window walks her there."""
+    try:
+        return {"message": avatar.go(req.place)}
+    except ValueError as err:
+        raise HTTPException(409, str(err)) from err
+
+
+class ScreensRequest(BaseModel):
+    count: int
+
+
+@app.post("/hub/api/avatar/screens")
+async def avatar_screens(req: ScreensRequest):
+    """Her window says how many screens the Mac has (so other_monitor knows if there's one to go to)."""
+    avatar.screens(req.count)
+    return {"count": req.count}
+
+
+@app.get("/hub/api/avatar/events")
+async def avatar_events():
+    """Her desktop window listens here for where to go: server-sent events {go: place}."""
+    queue = avatar.listen()
+
+    async def events():
+        try:
+            yield ": hello\n\n"
+            while True:
+                try:
+                    event = await asyncio.wait_for(queue.get(), 15)
+                    yield f"data: {json.dumps(event)}\n\n"
+                except asyncio.TimeoutError:
+                    yield ": still here\n\n"
+        finally:
+            avatar.stop_listening(queue)
+
+    return StreamingResponse(events(), media_type="text/event-stream", headers={"cache-control": "no-cache"})
 
 
 class RoomRequest(BaseModel):

@@ -37,6 +37,14 @@ def answer(load: bool) -> dict:
     return status()
 
 
+def changed() -> None:
+    """The thinking model was changed (the AI Assistant page): load the new one (asking first, if a bigger model would
+    have to make room)."""
+    _want.update(load=True, force=False)
+    _status.update(state="starting", bigger="", message="")
+    _wake.set()
+
+
 def _try() -> float:
     """One try; how long until the next."""
     model = settings.get()["think_model"]

@@ -7,13 +7,27 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def get() -> dict:
+NAMED = ("persona", "wake_phrase", "end_phrase", "end_phrase_aliases")  # {name} in these is the assistant's name
+
+
+def raw() -> dict:
+    """The settings as written ({name} left in)."""
     data = json.loads((ROOT / "server" / "settings.json").read_text())
     local = ROOT / "server" / "settings.local.json"
     if local.exists():
         data.update(json.loads(local.read_text()))
     if os.environ.get("AIHUB_MODELS_DIR"):  # started by AiHub: its SoundModels folder wins
         data["models_dir"] = os.environ["AIHUB_MODELS_DIR"]
+    return data
+
+
+def get() -> dict:
+    data = raw()
+    name = data.get("name") or "Octavia"
+    for key in NAMED:
+        value = data.get(key)
+        data[key] = [v.replace("{name}", name) for v in value] if isinstance(value, list) else \
+            value.replace("{name}", name) if isinstance(value, str) else value
     return data
 
 

@@ -11,8 +11,30 @@ const WORDS = {
   not_set_up: "Not set up yet",
 };
 
+// a page's tile (the AI Assistant): opens its page, and shows the state of the tool it's part of
+function pageTile(page, data) {
+  const a = document.createElement("a");
+  a.className = "tile";
+  a.href = page.href;
+  const name = document.createElement("strong");
+  name.textContent = page.name;
+  const about = document.createElement("span");
+  about.className = "muted";
+  about.textContent = page.about;
+  a.append(name, about);
+  const tool = data.apps.find((t) => t.id === page.follows);
+  if (tool) {
+    const badge = document.createElement("span");
+    badge.className = `badge ${tool.state === "running" ? "ready" : tool.state}`;
+    badge.textContent = WORDS[tool.state] || tool.state;
+    a.append(badge);
+  }
+  return a;
+}
+
 function show(data) {
-  tiles.replaceChildren(...data.apps.filter((tool) => tool.tile !== false).map((tool) => {
+  const pages = (data.pages || []).map((page) => pageTile(page, data));
+  tiles.replaceChildren(...pages, ...data.apps.filter((tool) => tool.tile !== false).map((tool) => {
     const a = document.createElement("a");
     a.className = "tile" + (tool.state === "not_set_up" ? " off" : "");
     a.href = `/${tool.id}/`;

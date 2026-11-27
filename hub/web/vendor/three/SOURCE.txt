@@ -1,0 +1,7 @@
+three.js 0.170.0 (MIT), from https://registry.npmjs.org/three/-/three-0.170.0.tgz
+Files copied unmodified: build/three.module.min.js, LICENSE, examples/jsm/{loaders/GLTFLoader.js,
+utils/BufferGeometryUtils.js} -> addons/... Served by the hub at /hub/vendor/three/... (local only; no CDN).
+4c40a1ef62450b857c3b2aaf294936304cd552d965fbcd9d32d4c5bcf4ba4454 *./LICENSE
+08fd7545d13d2c7fb65ab691530a802dafefd638596501854f267d0fb13c39e7 *./three.module.min.js
+45139faddd5aaf48ed2d62203d976e5cbd703db1a592de40527f9f6cf58abd44 *./addons/loaders/GLTFLoader.js
+c25b7930e570e9ec56173cd3b866ec8d2e10016630db3937efb439daf1cedbf6 *./addons/utils/BufferGeometryUtils.js

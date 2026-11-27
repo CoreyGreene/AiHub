@@ -29,6 +29,11 @@ def folder(key: str) -> Path:
     return (ROOT / Path(get()[key]).expanduser()).resolve()
 
 
+def local() -> dict:
+    """This machine's own settings (hub/settings.local.json) alone."""
+    return json.loads(LOCAL.read_text(encoding="utf-8")) if LOCAL.exists() else {}
+
+
 def set_local(key: str, value) -> None:
     """Change a setting on this machine only (hub/settings.local.json)."""
     local = json.loads(LOCAL.read_text(encoding="utf-8")) if LOCAL.exists() else {}

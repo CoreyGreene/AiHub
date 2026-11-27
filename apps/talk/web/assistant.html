@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>AI Assistant</title>
+  <link rel="stylesheet" href="talk.css">
+  <script type="importmap">
+    { "imports": { "three": "/hub/vendor/three/three.module.min.js" } }
+  </script>
+</head>
+<body>
+  <main>
+    <h1>AI Assistant</h1>
+    <nav class="tabs" role="tablist" aria-label="AI Assistant">
+      <a id="tab-assistant-link" class="tab" role="tab" href="#assistant" aria-controls="tab-assistant">Assistant</a>
+      <a id="tab-animations-link" class="tab" role="tab" href="#animations" aria-controls="tab-animations">Animations</a>
+    </nav>
+    <p id="message" class="note left" role="status" hidden></p>
+
+    <div id="tab-animations" role="tabpanel" aria-labelledby="tab-animations-link" hidden>
+    <p class="muted">Everything she can do, big, to check it before it's seen small on the desktop. Drag to turn her.</p>
+    <section class="card viewer-card">
+      <div class="row spread">
+        <h2 id="anim-title">Standing</h2>
+        <div class="row">
+          <button id="view-body" type="button" class="button small" aria-pressed="true">Whole</button>
+          <button id="view-face" type="button" class="button small" aria-pressed="false">Face</button>
+        </div>
+      </div>
+      <div id="viewer" class="viewer" aria-label="Your assistant in 3D. Drag to turn her."></div>
+      <p id="viewer-state" class="muted small" role="status">Loading her…</p>
+      <div class="row buttons">
+        <button id="talk-test" type="button" class="button">Talk test</button>
+        <button id="viewer-pause" type="button" class="button">Pause</button>
+        <button id="viewer-slow" type="button" class="button" aria-pressed="false">Slow</button>
+        <button id="mark-mouth" type="button" class="button" aria-pressed="false">Mark her mouth</button>
+      </div>
+    </section>
+    <section class="card">
+      <div id="anims" class="anims"></div>
+    </section>
+    </div>
+
+    <div id="tab-assistant" role="tabpanel" aria-labelledby="tab-assistant-link">
+    <p class="muted">Who your assistant is: her name, how she talks, her voice, the model she thinks with, and how she
+      looks on the Mac's desktop. Changes take effect right away.</p>
+
+    <section class="card">
+      <label class="label" for="name">Name</label>
+      <div class="row">
+        <input id="name" class="field" maxlength="30" autocomplete="off" autocapitalize="words" spellcheck="false">
+        <button id="save-name" type="button" class="button">Save</button>
+      </div>
+      <p id="phrases" class="muted small"></p>
+    </section>
+
+    <section class="card">
+      <label class="label" for="persona">Personality</label>
+      <p class="muted small">What she's told about who she is and how she talks, before every conversation.</p>
+      <textarea id="persona" class="field area" rows="7"></textarea>
+      <div class="row buttons">
+        <button id="save-persona" type="button" class="button">Save</button>
+        <button id="reset-persona" type="button" class="button">Back to the original</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <label class="label" for="voice">Voice</label>
+      <div class="row">
+        <select id="voice" class="field"></select>
+        <button id="hear" type="button" class="button">Hear it</button>
+      </div>
+      <p id="voice-about" class="muted small"></p>
+    </section>
+
+    <section class="card">
+      <label class="label" for="think">Thinking model</label>
+      <p class="muted small">The language model she thinks with (from Code AI). Smaller ones answer sooner.</p>
+      <select id="think" class="field"></select>
+      <p id="think-state" class="muted small" role="status"></p>
+    </section>
+
+    <section class="card">
+      <h2>On the desktop</h2>
+      <p class="muted small">In the AI Hub Mac app: she walks along the bottom of the screen.</p>
+      <label class="label" for="model">3D model</label>
+      <select id="model" class="field"></select>
+      <p id="model-about" class="muted small"></p>
+      <label class="label" for="height">Size on screen: <span id="height-value"></span></label>
+      <input id="height" type="range" min="120" max="300" step="5">
+      <span class="label">How much she wanders</span>
+      <div id="lively" class="row segmented" role="radiogroup" aria-label="How much she wanders">
+        <button type="button" class="button" data-lively="still" role="radio">Still</button>
+        <button type="button" class="button" data-lively="calm" role="radio">Calm</button>
+        <button type="button" class="button" data-lively="lively" role="radio">Lively</button>
+      </div>
+      <span class="label">Send her</span>
+      <p class="muted small">Or say it: "walk to the left of the screen", "go play on the other monitor".</p>
+      <div id="send" class="row buttons">
+        <button type="button" class="button" data-place="left">Left</button>
+        <button type="button" class="button" data-place="middle">Middle</button>
+        <button type="button" class="button" data-place="right">Right</button>
+        <button type="button" class="button" data-place="other_monitor">Other monitor</button>
+      </div>
+    </section>
+
+    <p class="muted small"><a href="./">Talk</a>: talk with her here, Always listening, the microphone and speakers.</p>
+    </div>
+  </main>
+  <script type="module" src="assistant.js"></script>
+  <script type="module" src="assistant-viewer.js"></script>
+</body>
+</html>

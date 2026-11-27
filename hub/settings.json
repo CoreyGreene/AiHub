@@ -10,6 +10,15 @@
   "_safety_models": "The folder inside models_dir holding the nudity checkers, shared by every tool that checks pictures or videos. Each tool is told where it is when it starts.",
   "safety_models": "SafetyModels",
 
+  "_avatar": "Octavia on the desktop (the Mac app): her 3D model, a GLB in models_dir/<folder>, rigged with Mixamo bone names. height_px: how tall she stands on screen. texture_px: the lighter copy's pictures (hub/avatar.py).",
+  "avatar": {"folder": "AvatarModels", "model": "Octavia.glb", "height_px": 230, "texture_px": 2048},
+
+  "_pages": "Tiles for pages, not tools: shown before the tools. href: where it opens. follows: the tool whose state its tile shows.",
+  "pages": [
+    {"name": "AI Assistant", "href": "/talk/assistant.html", "follows": "talk",
+     "about": "Your assistant: her name, personality, voice, thinking model and how she looks on the desktop"}
+  ],
+
   "_apps": "The tiles, in order. folder: the tool's folder (with its own start.py and .venv). port: where it runs on this computer only (the hub passes its pages through). models: its folder inside models_dir. about: the line on the tile. tile: false = no tile (a helper the hub starts itself).",
   "apps": [
     {"id": "image", "name": "Image AI", "folder": "apps/image", "port": 8110, "models": "ImageModels",

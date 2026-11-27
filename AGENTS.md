@@ -26,7 +26,7 @@ python3 start.py            # makes .venv, installs the hub's requirements, star
 ```
 
 Then open `http://localhost:8000` (or the Mac's address from a phone). The tools start when their tile is opened.
-Ctrl+C stops the hub and every tool it started.
+Ctrl+C stops the hub and every tool that's running.
 
 ## How it's built
 
@@ -67,6 +67,28 @@ Ctrl+C stops the hub and every tool it started.
   hub (`start.py`, which becomes the hub process, so a SIGINT stops its tools first) and shows the same pages in a
   window; Quit stops it, also a hub that was already running (started in Terminal, say). It owns the mic and Bluetooth
   permissions for everything the hub starts.
+- **AI Assistant tile** (`pages` in `hub/settings.json`: tiles for pages, not tools): `apps/talk/web/assistant.html`.
+  Her name (`name` in Talk's settings; `{name}` in its persona and wake/goodbye phrases), personality, voice and
+  thinking model are Talk's (`/talk/api/assistant`); her 3D model, size and liveliness are the hub's
+  (`/hub/api/avatar`, which her desktop window and the Mac app's menu follow).
+- **Her character** (`hub/web/avatar/`): `character.js` loads her and builds each frame's pose (an animation,
+  standing, talking motion); `mouth.js` paints her mouth opening on a sticker cut from her face, where it was marked
+  (the viewer's Mark her mouth; `mouths` per model in `avatar`). Shared by her desktop window and the viewer on the
+  AI Assistant page's Animations tab (`assistant.html#animations`, `apps/talk/web/assistant-viewer.js`: every animation, made
+  in code or from her model, in one list): get it right big there, and the desktop shows the same.
+- **Things she does on her own** (`hub/web/avatar/activities.js`, basic, made in code: poses from pointing her
+  limbs, plus motion): sit, read (a book appears in her hands), stretch, look away; on the Dock's screen, polish a
+  Dock icon (sparkles) and look in the Trash (only when it has something in it: then she turns to you, arms up).
+  Her desktop page picks one now and then instead of a walk; talking to her stops it at once. The Mac app says where
+  the Dock's icons are (Accessibility; an estimate without it) and how full the Trash is (asking Finder).
+- **Sending her places:** Talk's `go_to` action (or the AI Assistant page's Send her buttons) calls
+  `POST /hub/api/avatar/go` {left, right, middle, other_monitor}; the hub passes it straight to her window
+  (`/hub/api/avatar/events`). For the other monitor she runs off the edge, the Mac app moves her window to the screen
+  on that side (remembered) and she comes in from its edge. Her page and the app talk through a `octavia` message
+  handler: the page says hello (the app answers with the screens) and asks to move.
+- **Octavia on the desktop:** the Mac app's see-through window shows `hub/web/octavia.html` (three.js, vendored in
+  `hub/web/vendor/three`): her GLB (`avatar` in `hub/settings.json`, Mixamo bone names; `hub/avatar.py` serves a
+  lighter copy) walking about, and reacting to Talk's `/talk/api/live` (state and her voice's loudness).
 - **Settings:** `hub/settings.json` (shared: tiles, ports, models folders) + `hub/settings.local.json` (this machine).
 
 ## Rules

@@ -30,6 +30,8 @@ let recent = [], listenStart = 0;  // recent: [{at, ms, loud}] for the last BARG
 let history = [];            // the conversation so far (sent each turn)
 let turn = null;             // her answer: see answer()
 let voices = [];
+let assistantName = "Assistant";  // her name (the AI Assistant page sets it)
+fetch("api/assistant").then((r) => r.json()).then((a) => { assistantName = a.name; }).catch(() => {});
 
 function setState(next, words) {
   state = next;
@@ -51,7 +53,7 @@ function show(who, text, cls = "") {
     el.className = `msg ${who}`;
     const name = document.createElement("span");
     name.className = "who";
-    name.textContent = who === "you" ? "You" : "Octavia";
+    name.textContent = who === "you" ? "You" : assistantName;
     el.append(name, document.createTextNode(text));
   }
   log.append(el);

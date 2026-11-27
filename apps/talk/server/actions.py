@@ -236,6 +236,11 @@ def set_lights(lights=None, on: bool | None = None, brightness: float | None = N
     return _hub("POST", "/lights/api/set", {k: v for k, v in body.items() if v is not None}, timeout=60)["message"]
 
 
+def go_to(place: str) -> str:
+    """Walk (her character on the Mac's desktop) somewhere: left, right, middle, or the other monitor."""
+    return _hub("POST", "/hub/api/avatar/go", {"place": place}, timeout=10)["message"]
+
+
 def _def(name, about, props=None, required=None):
     return {"type": "function", "function": {"name": name, "description": about, "parameters": {
         "type": "object", "properties": props or {}, "required": required or []}}}
@@ -270,11 +275,16 @@ DEFINITIONS = [
           "on": {"type": "boolean"},
           "brightness": {"type": "number"},
           "kelvin": {"type": "integer"}}, ["lights"]),
+    _def("go_to", "Move yourself: you also appear as a little 3D character walking along the bottom of the user's "
+         "Mac screen. place: left, right or middle (of the screen you're on), or other_monitor (walk over to the "
+         "other screen, e.g. \"go play on the other monitor\"). Use it whenever they ask you to go, walk or move "
+         "somewhere on the screen.",
+         {"place": {"type": "string", "enum": ["left", "right", "middle", "other_monitor"]}}, ["place"]),
 ]
 _RUN = {"whats_running": whats_running, "start_tool": start_tool, "stop_tool": stop_tool,
         "make_picture": make_picture, "make_video": make_video, "how_are_jobs": how_are_jobs,
         "add_note": add_note, "read_notes": read_notes, "list_notes": list_notes,
-        "lights_status": lights_status, "set_lights": set_lights}
+        "lights_status": lights_status, "set_lights": set_lights, "go_to": go_to}
 
 
 def run(name: str, arguments) -> str:
