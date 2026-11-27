@@ -31,7 +31,8 @@ def main() -> None:
         print(f"  From your phone:  http://{ip}:{args.port}")
     print("  Stop with Ctrl+C (stops the tools too)\n", flush=True)
     os.environ["AIHUB_PORT"] = str(args.port)  # the tools it starts are told where it is (AIHUB_URL)
-    uvicorn.run("hub.app:app", host=args.host, port=args.port, log_level="warning")
+    # Stopping waits at most a few seconds for open connections (a page's live feed never ends by itself)
+    uvicorn.run("hub.app:app", host=args.host, port=args.port, log_level="warning", timeout_graceful_shutdown=5)
 
 
 if __name__ == "__main__":

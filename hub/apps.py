@@ -143,10 +143,11 @@ def _end(proc: subprocess.Popen) -> None:
 
 
 def stop_all() -> None:
+    """When the hub stops: every tool that's running, also one an earlier hub started (nothing is left behind)."""
     for app in apps():
         with _lock:
             proc = _procs.get(app["id"])
-        if proc and proc.poll() is None:
+        if (proc and proc.poll() is None) or answering(app["port"]):
             stop(app)
 
 
