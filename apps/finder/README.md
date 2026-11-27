@@ -13,7 +13,9 @@ python3 start.py            # makes .venv, installs requirements, starts on port
 
 ## So far (step 1)
 
-- **Projects:** a name, a folder to index and an output folder. Kept in `server/projects.local.json` (never
+- **Projects:** a name, a folder to index and an output folder. Picking the folder fills in the name and the output:
+  `output_root` (`~/Documents/Finder`) / the folder's name (`-2`, `-3` ... if another folder of that name has it), made on
+  save. Kept in `server/projects.local.json` (never
   committed). Saving one writes `<output>/finder.json` saying what the folder is the index of.
 - **The picker** shows the folders in `folders` (`server/settings.local.json`; Desktop and Documents if none), skips
   the names in `skip`, and can make a new output folder.

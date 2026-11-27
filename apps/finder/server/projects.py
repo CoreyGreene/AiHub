@@ -58,6 +58,30 @@ def make_folder(parent: str, name: str) -> str:
     return str(new)
 
 
+def _owner(out: Path) -> str | None:
+    """Which folder an output folder already holds the index of (its finder.json), if any."""
+    try:
+        return json.loads((out / "finder.json").read_text()).get("source")
+    except (OSError, ValueError):
+        return None
+
+
+def default_output(source: str) -> str:
+    """<output_root>/<the indexed folder's name>; name-2, name-3 ... if that one is another folder's index."""
+    src = Path(source).expanduser().resolve()
+    root = settings.output_root()
+    taken = {p["output"]: p["source"] for p in _read()}
+    for n in range(1, 100):
+        out = root / (src.name if n == 1 else f"{src.name}-{n}")
+        if taken.get(str(out), str(src)) != str(src):
+            continue  # another project's output
+        if not out.exists() or _owner(out) == str(src):
+            return str(out)
+        if out.is_dir() and not any(e for e in out.iterdir() if not e.name.startswith(".")):
+            return str(out)  # there, but empty
+    raise ProjectError(f"Couldn't find a free output folder name in {root}.")
+
+
 def _read() -> list[dict]:
     return json.loads(LIST.read_text()) if LIST.exists() else []
 
@@ -82,9 +106,15 @@ def save(name: str, source: str, output: str, old_name: str = "") -> dict:
     name = re.sub(r"\s+", " ", (name or "").strip())
     if not name:
         raise ProjectError("Give the project a name.")
-    src, out = inside_allowed(source), inside_allowed(output)
+    src = inside_allowed(source)
     if src is None or not src.is_dir():
         raise ProjectError("Pick the folder to index.")
+    out = Path(output).expanduser().resolve() if output else None
+    root = settings.output_root()
+    if out is not None and not out.exists() and (out.parent == root or root in out.parents):
+        out.mkdir(parents=True)  # the default output folder: made on first save
+    elif out is not None:
+        out = inside_allowed(str(out))
     if out is None or not out.is_dir():
         raise ProjectError("Pick the output folder.")
     if out == src or src in out.parents:
@@ -102,10 +132,7 @@ def save(name: str, source: str, output: str, old_name: str = "") -> dict:
 
     marker = out / "finder.json"
     if marker.exists():
-        try:
-            owner = json.loads(marker.read_text()).get("source")
-        except (OSError, ValueError):
-            owner = None
+        owner = _owner(out)
         if owner and owner != str(src):
             raise ProjectError(f"That output folder already holds the index of {owner}. Pick an empty one.")
     elif any(e for e in out.iterdir() if not e.name.startswith(".")):

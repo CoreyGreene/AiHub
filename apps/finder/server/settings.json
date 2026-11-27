@@ -4,6 +4,9 @@
   "_folders": "Folders the picker may show, each {name, path}. Set in settings.local.json, since they're this machine's paths. Empty: your Desktop and Documents.",
   "folders": [],
 
+  "_output_root": "Where output folders go by default: one per project, named after the folder it indexes (made when the project is saved).",
+  "output_root": "~/Documents/Finder",
+
   "_skip": "Folder names never shown in the picker or read when indexing.",
   "skip": [".git", "node_modules", ".venv", "__pycache__", "build", "DerivedData"],
 

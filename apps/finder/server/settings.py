@@ -21,5 +21,9 @@ def folders() -> list[dict]:
     return [{"name": f["name"], "path": str(Path(f["path"]).expanduser().resolve())} for f in listed]
 
 
+def output_root() -> Path:
+    return Path(load().get("output_root") or "~/Documents/Finder").expanduser().resolve()
+
+
 def skip() -> set[str]:
     return set(load().get("skip", []))

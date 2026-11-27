@@ -93,7 +93,8 @@ $("picker-new").addEventListener("submit", async (event) => {
 
 // ---- The form: a new project, or changing one ----
 
-const form = { source: "", output: "", editing: "" };
+// auto: the output and name were filled in from the folder (so picking another folder fills them again)
+const form = { source: "", output: "", editing: "", autoOutput: false, autoName: false };
 
 function showPicked() {
   $("source-path").textContent = form.source ? tilde(form.source) : "Not picked";
@@ -101,7 +102,7 @@ function showPicked() {
 }
 
 function resetForm() {
-  Object.assign(form, { source: "", output: "", editing: "" });
+  Object.assign(form, { source: "", output: "", editing: "", autoOutput: false, autoName: false });
   $("name").value = "";
   $("form-title").textContent = "New project";
   $("cancel-edit").hidden = true;
@@ -110,17 +111,33 @@ function resetForm() {
 
 $("pick-source").addEventListener("click", async () => {
   const path = await pick({ title: "Folder to index", start: form.source, allowNew: false });
-  if (path) form.source = path;
+  if (path) {
+    form.source = path;
+    const folderName = path.split("/").pop();
+    if (!$("name").value.trim() || form.autoName) {
+      $("name").value = folderName;
+      form.autoName = true;
+    }
+    if (!form.output || form.autoOutput) {
+      try {
+        form.output = (await api(`api/default-output?source=${encodeURIComponent(path)}`)).path;
+        form.autoOutput = true;
+      } catch (err) {
+        note(err.message);
+      }
+    }
+  }
   showPicked();
 });
 
 $("pick-output").addEventListener("click", async () => {
-  const path = await pick({ title: "Output folder", start: form.output, allowNew: true });
-  if (path) form.output = path;
+  const path = await pick({ title: "Output folder", start: form.autoOutput ? "" : form.output, allowNew: true });
+  if (path) Object.assign(form, { output: path, autoOutput: false });
   showPicked();
 });
 
 $("cancel-edit").addEventListener("click", resetForm);
+$("name").addEventListener("input", () => (form.autoName = false));
 
 $("form").addEventListener("submit", async (event) => {
   event.preventDefault();

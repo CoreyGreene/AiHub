@@ -2,6 +2,7 @@
 
     GET    /api/browse?path=        the folder picker: top folders, or the folders inside one
     POST   /api/folder              {"parent", "name"}: make a new (output) folder
+    GET    /api/default-output?source=  the output folder a new project gets: <output_root>/<folder's name>
     GET    /api/projects            every project: name, source, output, and whether both folders are still there
     POST   /api/projects            {"name", "source", "output", "old_name"?}: add or change one
     DELETE /api/projects/{name}     forget one (its output folder is left alone)
@@ -61,6 +62,11 @@ def browse(path: str = ""):
 @app.post("/api/folder")
 def make_folder(body: FolderBody):
     return {"path": _run(projects.make_folder, body.parent, body.name)}
+
+
+@app.get("/api/default-output")
+def default_output(source: str):
+    return {"path": _run(projects.default_output, source)}
 
 
 @app.get("/api/projects")
