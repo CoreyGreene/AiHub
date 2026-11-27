@@ -2,7 +2,7 @@
 and answers out loud (voice.py), a sentence at a time. Also the hub's mic buttons' hearing.
 
     GET  /                      the Talk page (web/)
-    POST /api/transcribe        a recording (the body) -> {"text"}            (the mic buttons, and Talk)
+    POST /api/transcribe        a recording (the body) -> {text, unfinished, noises}  (the mic buttons, and Talk)
     GET  /api/voices            {voices: [{id, name, about}], voice}           the voice picker
     POST /api/voice  {id}       pick the voice (kept on this machine)
     POST /api/say    {text, voice}        that text said, as audio/wav (to hear a voice)
@@ -24,7 +24,7 @@ from fastapi.responses import Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import brain, devices, ears, phrase_examples, settings, thinker, voice
+from . import brain, devices, ears, phrase_examples, settings, thinker, turns, voice
 from .listener import LISTENER, _wav, _words, match
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -71,7 +71,8 @@ async def transcribe(request: Request) -> dict:
         text = await _in_thread(ears.transcribe, data, request.headers.get("content-type", "audio/webm"))
     except ears.NotHeard as err:
         raise HTTPException(400, str(err))
-    return {"text": text}
+    # for the Talk page's turn-taking: does it sound cut off (wait for more), or is it just "mm-hmm"
+    return {"text": text, "unfinished": turns.unfinished(text), "noises": turns.just_noises(text)}
 
 
 async def _in_thread(fn, *args):

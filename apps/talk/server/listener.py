@@ -9,7 +9,7 @@ conversation out of its speakers, with no page open.
              Nothing said is kept or sent.
   listening  after the wake word (a chime), what you say is recorded until you pause
   thinking   written down (Whisper) and answered (brain.py), a sentence at a time
-  speaking   played through the speakers; saying the wake word again stops it and listens
+  speaking   played through the speakers; talking over it stops it and listens (see _conversation)
 After an answer it listens a little longer for a follow-up without the wake word. The end phrase
 returns it to waiting immediately.
 """
@@ -23,7 +23,7 @@ from collections import deque
 
 import numpy as np
 
-from . import brain, devices, ears, phrase_examples, settings
+from . import brain, devices, ears, phrase_examples, settings, turns
 
 RATE = 16000
 FRAME = 1280  # 80 ms, what the wake word model reads at a time
@@ -40,6 +40,7 @@ class Listener:
         self._floor = 200.0  # the room's own loudness (int16 RMS), followed while waiting
         self._wake_checks = 0
         self._wake_result = ""
+        self._echo = 0.1  # how loud her voice is in the mic, per bit of loudness played (learned as she talks)
 
     # ---------- on and off ----------
 
@@ -168,127 +169,310 @@ class Listener:
     # ---------- a conversation ----------
 
     def _conversation(self, waker, first: str = "") -> None:
-        """first: what was said in the same breath as the wake phrase (asked straight away), or ""."""
+        """Talk until the end phrase, or until nothing more is said. The microphone is heard the whole time, also
+        while she thinks and speaks, so nothing you say is lost:
+          - talking while she thinks: she waits; if it's more of what you were saying, it's all asked together
+          - talking over her (clearly louder than her own voice in the mic): she stops; what you say is next
+            ("mm-hmm", or her own voice coming back, and she carries on where she was)
+          - a pause after words that sound unfinished ("...and", "um") waits longer before she answers
+        first: what was said in the same breath as the wake phrase, or ""."""
+        import sounddevice as sd
+
         s = settings.get()
         _chime(up=True)
         self._drain()
+        end_phrases = {tuple(_words(p)) for p in (s["end_phrase"], *s["end_phrase_aliases"])} - {()}
         history: list[dict] = []
-        end_phrases = {tuple(_words(phrase)) for phrase in (s["end_phrase"], *s["end_phrase_aliases"])}
-        end_phrases.discard(())
-        wait_for = s["first_words_seconds"]
+        speech = _Speech()
+        asked, ask_at = first, (time.time() + s["carry_on_seconds"] if first else None)
+        answer: _Answer | None = None
+        checked = ""            # the words so far, when a pause after unfinished-sounding words is waited out
+        give_up = time.time() + s["first_words_seconds"]
+        self.state = "listening"
+        if first:
+            self._note("you", first)
+
+        def stop_playing():
+            if answer and answer.playing:
+                sd.stop()
+                answer.cut()
+
         while not self._stop.is_set():
-            audio = None
-            if first:
-                # said with the wake phrase in one breath; a short pause may come before the rest
-                # ("add this to the game notes, ... the jetpack is too loud"): listen a moment for more
-                text, first = first, ""
-                more = self._record(s["carry_on_seconds"])
-                if more is not None:
-                    try:
-                        text = f"{text} {ears.transcribe(_wav(more), 'audio/wav')}".strip()
-                    except ears.NotHeard:
-                        pass
-                self.state = "thinking"
-            else:
-                self.state = "listening"
-                audio = self._record(wait_for)
-                if audio is None:
-                    break
-                self.state = "thinking"
-                try:
-                    text = ears.transcribe(_wav(audio), "audio/wav")
-                except ears.NotHeard as err:
-                    self.message = str(err)
-                    break
-            if s["wake_mode"] == "phrase":  # "Hello Octavia, ..." said again as a follow-up: the rest is the question
-                rest = match(text, s["wake_phrase"])
-                if rest is not None:
-                    text = rest
-            words = tuple(_words(text))
-            if words in end_phrases or (
-                audio is not None and len(words) <= 3 and
-                phrase_examples.matches("end", s["end_phrase"], audio)
-            ):
-                self._note("you", text if words in end_phrases else s["end_phrase"])
-                break
-            if not text.strip(" .,!?"):
-                wait_for = s["follow_up_seconds"]
-                continue
-            self._note("you", text)
-            said = []
-            for event in brain.turn(history[-40:], text, s["voice"], self._stop.is_set):
-                if "say" in event:
-                    said.append(event["say"])
+            now = time.time()
+            frame = self._get(timeout=0.03)
+
+            # --- her answer: take what's ready, and play it unless you're talking
+            if answer:
+                answer.take(self)
+                if answer.playing and now >= answer.playing["end"]:
+                    answer.finish_sentence()
+                if not answer.playing and answer.waiting and not speech.speaking:
+                    sentence = answer.waiting.pop(0)
+                    sd.play(sentence["data"], sentence["rate"], device=devices.pick("output")[0])
+                    answer.start_sentence(sentence)
                     self.state = "speaking"
-                    cut_in = self._play(event["audio"], waker)
-                    if cut_in is not None:  # the wake phrase over it: stop, and what came after it is next
-                        self._note("hub", " ".join(said) + " …")
-                        said = []
-                        first = cut_in
-                        break
-                elif "did" in event:
-                    self._note("did", event["did"])
-                elif "error" in event:
-                    self.message = event["error"]
-                elif "done" in event:
-                    history += event["messages"]
-            if said:
-                self._note("hub", " ".join(said))
-            self._drain()
-            wait_for = s["follow_up_seconds"]
+                if answer.over():
+                    if answer.said:
+                        self._note("hub", " ".join(answer.said))
+                    history += answer.kept
+                    answer = None
+                    give_up = time.time() + s["follow_up_seconds"]
+                    self.state = "listening"
+
+            # --- your voice
+            if frame is not None:
+                rms = float(np.sqrt(np.mean(frame.astype(np.float32) ** 2)))
+                gate = self._speech_gate(s, "end")
+                start_after = 0.0
+                level = answer.level_now() if answer else 0.0
+                if level:  # she's talking (or just was): only a voice clearly louder than hers in the mic is you
+                    self._learn_echo(rms, level, speech.speaking)
+                    gate = max(gate, self._echo * level * 2.5)
+                if answer and answer.playing:
+                    start_after = s["barge_seconds"]  # her voice can blip: talking over her has to last
+                was = speech.speaking
+                speech.feed(frame, rms > gate, start_after)
+                if speech.speaking and not was:
+                    stop_playing()  # you're talking: she stops (and starts again if it wasn't you)
+                    self.state = "listening"
+
+            # --- you paused: is that the end of what you're saying?
+            if speech.speaking and frame is not None:
+                pause, longest = speech.quiet, speech.seconds() >= s["longest_seconds"]
+                if pause == 0:
+                    checked = ""
+                elif pause >= s["pause_seconds"] or longest:
+                    if not checked:
+                        try:
+                            checked = ears.transcribe(_wav(speech.audio()), "audio/wav") or " "
+                        except ears.NotHeard as err:
+                            self.message, checked = str(err), " "
+                    if longest or not turns.unfinished(checked) or pause >= s["unfinished_pause_seconds"]:
+                        text, checked = checked.strip(), ""
+                        audio = speech.audio()
+                        speech.reset()
+                        outcome = self._heard(text, audio, answer, end_phrases, s)
+                        if outcome == "end":
+                            if answer:
+                                stop_playing()
+                                answer.cancel(self)
+                            break
+                        if outcome == "ignore":  # not words, or not you: carry on as before
+                            if answer:
+                                answer.resume()
+                            continue
+                        if answer:  # you said something new: her answer gives way
+                            stop_playing()
+                            together = answer.nothing_said() and outcome != "wake"
+                            history += answer.cancel(self)
+                            if together:  # she hadn't said anything yet: it was all one thing, asked together
+                                text = f"{answer.text} {text}".strip()
+                            answer = None
+                        if outcome == "wake":
+                            _chime(up=True)
+                            asked, ask_at = "", None
+                            give_up = time.time() + s["first_words_seconds"]
+                            self.state = "listening"
+                            continue
+                        self._note("you", text)
+                        asked, ask_at = f"{asked} {text}".strip(), time.time()
+
+            # --- ask, once you've stopped
+            if asked and ask_at and time.time() >= ask_at and not speech.speaking:
+                answer = _Answer(history[-40:], asked, s["voice"])
+                asked, ask_at = "", None
+                self.state = "thinking"
+
+            if not answer and not speech.speaking and not asked and time.time() > give_up:
+                break
+        if answer:
+            stop_playing()
+            history += answer.cancel(self)
         _chime(up=False)
         self._drain()
 
-    def _record(self, wait_seconds: float):
-        """What's said next, until a pause; None if nothing is said in wait_seconds."""
-        s = settings.get()
-        start = time.time()
-        loud = self._speech_gate(s, "end")
-        frames, heard_at, quiet_for = [], None, 0.0
-        while not self._stop.is_set():
-            frame = self._get()
-            if frame is None:
-                continue
-            rms = float(np.sqrt(np.mean(frame.astype(np.float32) ** 2)))
-            if heard_at is None:
-                frames = (frames + [frame])[-4:]  # keep a moment before it, so the first word isn't cut
-                if rms > loud:
-                    heard_at = time.time()
-                elif time.time() - start > wait_seconds:
-                    return None
-                continue
-            frames.append(frame)
-            quiet_for = quiet_for + FRAME / RATE if rms < loud else 0.0
-            if quiet_for > s["pause_seconds"] or time.time() - heard_at > s["longest_seconds"]:
-                return np.concatenate(frames)
-        return None
+    def _heard(self, text: str, audio, answer, end_phrases, s) -> str:
+        """What a stretch of your speech was: "end" (the end phrase), "wake" (the wake phrase alone: she stops and
+        listens), "ignore" (nothing to answer: noises while she talks, or her own voice), or "words"."""
+        said = tuple(_words(text))
+        if said in end_phrases or (len(said) <= 3 and phrase_examples.matches("end", s["end_phrase"], audio)):
+            self._note("you", text or s["end_phrase"])
+            return "end"
+        if s["wake_mode"] == "phrase":  # "Hello Octavia, ..." said again: the rest is the question
+            rest = match(text, s["wake_phrase"])
+            if rest is not None:
+                return "wake" if not rest.strip(" .,!?") else "words"
+        if not text.strip(" .,!?"):
+            return "ignore"
+        if answer and turns.echo(text, answer.speaking_text()):
+            self._echo = min(1.0, self._echo * 2)  # her voice is louder in this mic than thought
+            return "ignore"
+        if answer and turns.just_noises(text):
+            return "ignore"
+        return "words"
 
-    def _play(self, b64: str, waker) -> str | None:
-        """Play a sentence through the speakers, listening for the wake phrase meanwhile. If it's said, stop and
-        give back what was said after it ("" if nothing); else None."""
+    def _learn_echo(self, mic: float, played: float, talking: bool) -> None:
+        """How loud her voice is in the mic, for each bit of loudness played: followed while you're quiet."""
+        if talking or played < 300:
+            return
+        ratio = mic / played
+        if ratio < self._echo * 3:
+            self._echo = 0.8 * self._echo + 0.2 * ratio
+
+
+class _Speech:
+    """Your voice in the microphone: frames in, loud or not. It starts once it has been loud for start_after
+    seconds of the last 0.8 (speech has little gaps between sounds), and keeps the moment before that too, so your
+    first word isn't cut."""
+
+    def __init__(self):
+        self.lead: deque = deque(maxlen=10)  # 0.8 s
+        self.recent: deque = deque(maxlen=10)  # loud or not, the last 0.8 s
+        self.reset()
+
+    def reset(self) -> None:
+        self.frames: list | None = None  # None: you aren't talking
+        self.quiet = 0.0  # how long it's been quiet since you last spoke
+        self.recent.clear()
+
+    @property
+    def speaking(self) -> bool:
+        return self.frames is not None
+
+    def feed(self, frame, loud: bool, start_after: float) -> None:
+        step = FRAME / RATE
+        if self.frames is None:
+            self.lead.append(frame)
+            self.recent.append(loud)
+            if loud and sum(self.recent) * step >= start_after:
+                self.frames, self.quiet = list(self.lead), 0.0
+                self.lead.clear()
+            return
+        self.frames.append(frame)
+        self.quiet = 0.0 if loud else self.quiet + step
+
+    def seconds(self) -> float:
+        return len(self.frames or []) * FRAME / RATE
+
+    def audio(self):
+        return np.concatenate(self.frames)
+
+
+class _Answer:
+    """Her answer to what you said: worked out in its own thread (brain.turn), so the microphone is heard meanwhile;
+    its sentences are played one at a time (by the conversation)."""
+
+    def __init__(self, history: list[dict], text: str, voice_id: str):
+        self.text = text
+        self.events: queue.Queue = queue.Queue()
+        self.cancelled = threading.Event()
+        self.waiting: list[dict] = []  # sentences ready to play: {text, data, rate}
+        self.playing: dict | None = None  # the one playing: + {start, end}
+        self.last: dict | None = None  # the one played or cut last (its sound can still be in the room)
+        self.cut_at: dict | None = None  # the sentence you talked over, and how far it got
+        self.said: list[str] = []
+        self.did: list[str] = []
+        self.kept: list[dict] = []  # the turn's messages, once it's done
+        self.done = False
+        threading.Thread(target=self._run, args=(history, text, voice_id), daemon=True).start()
+
+    def _run(self, history, text, voice_id) -> None:
+        try:
+            for event in brain.turn(history, text, voice_id, self.cancelled.is_set):
+                self.events.put(event)
+        except Exception as err:  # said on the page; the conversation goes on
+            self.events.put({"error": f"Couldn't answer ({type(err).__name__})."})
+        finally:
+            self.events.put(None)
+
+    def take(self, listener: "Listener") -> None:
+        """What the thread has made since last time."""
         import base64
 
-        import sounddevice as sd
+        while True:
+            try:
+                event = self.events.get_nowait()
+            except queue.Empty:
+                return
+            if event is None:
+                self.done = True
+            elif "say" in event:
+                with wave.open(io.BytesIO(base64.b64decode(event["audio"]))) as w:
+                    data = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2")
+                    self.waiting.append({"text": event["say"], "data": data, "rate": w.getframerate()})
+            elif "did" in event:
+                self.did.append(event["did"])
+                listener._note("did", event["did"])
+            elif "error" in event:
+                listener.message = event["error"]
+            elif "done" in event:
+                self.kept = event["messages"]
 
-        with wave.open(io.BytesIO(base64.b64decode(b64))) as w:
-            rate = w.getframerate()
-            data = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2")
-        sd.play(data, rate, device=devices.pick("output")[0])
-        end = time.time() + len(data) / rate
-        while time.time() < end and not self._stop.is_set():
-            frame = self._get(timeout=0.1)
-            if frame is None:
-                continue
-            rms = float(np.sqrt(np.mean(frame.astype(np.float32) ** 2)))
-            woke = waker.feed(frame, rms)
-            if woke is not None:
-                sd.stop()
-                waker.reset()
-                _chime(up=True)
-                self._drain()
-                return woke
-        sd.wait()
-        return None
+    def start_sentence(self, sentence: dict) -> None:
+        now = time.time()
+        self.playing = {**sentence, "start": now, "end": now + len(sentence["data"]) / sentence["rate"]}
+
+    def finish_sentence(self) -> None:
+        self.said.append(self.playing["text"])
+        self.last, self.playing = self.playing, None
+
+    def cut(self) -> None:
+        """You started talking: it stopped mid-sentence."""
+        p = self.playing
+        self.cut_at = {"sentence": p, "fraction": min(1.0, (time.time() - p["start"]) / max(p["end"] - p["start"], 0.01))}
+        self.last, self.playing = p, None
+
+    def resume(self) -> None:
+        """It wasn't you after all: say that sentence again, from its start."""
+        if self.cut_at:
+            p = self.cut_at["sentence"]
+            self.waiting.insert(0, {"text": p["text"], "data": p["data"], "rate": p["rate"]})
+            self.cut_at = None
+
+    def over(self) -> bool:
+        """All said, and its sound gone from the room (till then, her voice in the mic is still told from yours)."""
+        ringing = self.last and time.time() < self.last["end"] + 0.5
+        return self.done and not self.waiting and not self.playing and not self.cut_at and not ringing
+
+    def nothing_said(self) -> bool:
+        return not self.said and not self.cut_at and not self.did
+
+    def speaking_text(self) -> str:
+        """What she was saying just now (to tell her own voice in the mic from yours)."""
+        parts = [self.last, self.cut_at and self.cut_at["sentence"], self.playing]
+        return " ".join(p["text"] for p in parts if p)
+
+    def level_now(self) -> float:
+        """How loud what she's playing is right now (or was, a moment ago: the room still rings), 0 if nothing."""
+        p = self.playing or self.last
+        if not p:
+            return 0.0
+        now = time.time()
+        if now > p["end"] + 0.4 or (p is self.last and self.cut_at and now > p["start"] + 0.4 + self.cut_at["fraction"]
+                                    * (p["end"] - p["start"])):
+            return 0.0
+        at = min(now - p["start"], len(p["data"]) / p["rate"])  # just after it ends: its last moment still rings
+        lo, hi = int(max(0.0, at - 0.25) * p["rate"]), int(max(0.0, at + 0.05) * p["rate"])
+        part = p["data"][lo:hi]
+        return float(np.sqrt(np.mean(part.astype(np.float32) ** 2))) if len(part) else 0.0
+
+    def cancel(self, listener: "Listener") -> list[dict]:
+        """Stop it. The messages to keep: what you asked, and what she got to say (cut off: "…")."""
+        self.cancelled.set()
+        if self.done and not self.waiting and not self.playing and not self.cut_at:  # it had all been said
+            if self.said:
+                listener._note("hub", " ".join(self.said))
+            return self.kept
+        said = " ".join(self.said)
+        if self.cut_at:
+            words = self.cut_at["sentence"]["text"].split()
+            said = f"{said} {' '.join(words[:int(len(words) * self.cut_at['fraction'])])}…".strip()
+        if said:
+            listener._note("hub", said)
+        if self.did:
+            said = f"(Done: {'; '.join(self.did)}) {said}".strip()
+        self.cut_at = None
+        return [{"role": "user", "content": self.text}, {"role": "assistant", "content": said}] if said else []
 
 
 class WakeError(Exception):

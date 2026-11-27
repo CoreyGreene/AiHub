@@ -1,6 +1,8 @@
-// The Talk page: tap Talk, and it's a conversation until you tap again. It hears when you start and stop
-// speaking (the loudness of the mic), sends what you said to be written down and answered, and plays the answer a
-// sentence at a time as it comes. Talking while it speaks interrupts it. All the work is on the server.
+// The Talk page: tap Talk, and it's a conversation until you tap again. The mic is heard the whole time, so nothing
+// you say is lost: what you say is sent to be written down and answered, and the answer plays a sentence at a time
+// as it comes. Talking while she thinks: she waits, and if it's more of the same thing it's asked all together.
+// Talking over her: she stops ("mm-hmm" and she carries on). Words that sound cut off ("...and", "um") get a longer
+// pause before she answers. All the work is on the server.
 
 const $ = (id) => document.getElementById(id);
 const button = $("talk");
@@ -10,16 +12,23 @@ const note = $("note");
 const log = $("log");
 const voiceSelect = $("voice");
 
-const SILENCE_MS = 900;      // a pause this long after speaking ends what you said
+const SILENCE_MS = 900;      // a pause this long after words that sound finished ends what you said
+const UNFINISHED_MS = 2200;  // ... after words that sound cut off ("...and", "um")
+const LONGEST_MS = 20000;    // the longest one stretch of talking is
 const GIVE_UP_MS = 30000;    // nothing said for this long ends the conversation
-const BARGE_MS = 300;        // speaking this long over it interrupts it
+const BARGE_MS = 300;        // talking over her this much of the last BARGE_WINDOW_MS stops her (speech has gaps)
+const BARGE_WINDOW_MS = 800;
+const LEAD_S = 0.5;          // the moment before you started, kept so your first word isn't cut
+const KEEP_S = 40;           // how much of the mic is kept
 
 let state = "idle";          // idle, listening, thinking, speaking
-let stream = null, ctx = null, analyser = null, levels = null;
+let stream = null, ctx = null, analyser = null, levels = null, tap = null;
 let floor = 0.01;            // the room's own noise (measured at the start)
-let recorder = null, chunks = [], heardAt = 0, quietSince = 0, listenStart = 0;
+let pcm = [], heardSamples = 0;  // the mic, all the time: [{at, data}] (at: its first sample's number)
+let speech = null;           // you talking: {from, heardAt, quietSince, result, checking}
+let recent = [], listenStart = 0;  // recent: [{at, ms, loud}] for the last BARGE_WINDOW_MS
 let history = [];            // the conversation so far (sent each turn)
-let playing = [], playEnd = 0, abort = null, loudSince = 0;
+let turn = null;             // her answer: see answer()
 let voices = [];
 
 function setState(next, words) {
@@ -28,7 +37,7 @@ function setState(next, words) {
   label.textContent = { idle: "Talk", listening: "Listening", thinking: "Thinking", speaking: "Speaking" }[next];
   stateLine.textContent = words ?? {
     idle: "Tap to start", listening: "Go ahead, I'm listening. Tap to end.",
-    thinking: "Thinking…", speaking: "Talk over it to interrupt. Tap to end.",
+    thinking: "Thinking…", speaking: "Talk over her to interrupt. Tap to end.",
   }[next];
 }
 
@@ -65,6 +74,11 @@ function level() {
   return Math.sqrt(sum / levels.length);
 }
 
+// hands the mic's samples to the page as they come (an AudioWorklet: its own little script)
+const TAP = `registerProcessor("tap", class extends AudioWorkletProcessor {
+  process(inputs) { const ch = inputs[0] && inputs[0][0]; if (ch) this.port.postMessage(ch.slice(0)); return true; }
+});`;
+
 async function openMic() {
   if (stream) return true;
   if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
@@ -83,7 +97,14 @@ async function openMic() {
   analyser = ctx.createAnalyser();
   analyser.fftSize = 1024;
   levels = new Float32Array(analyser.fftSize);
-  ctx.createMediaStreamSource(stream).connect(analyser);
+  const source = ctx.createMediaStreamSource(stream);
+  source.connect(analyser);
+  await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([TAP], { type: "application/javascript" })));
+  tap = new AudioWorkletNode(ctx, "tap");
+  tap.port.onmessage = (e) => keep(e.data);
+  const mute = ctx.createGain();
+  mute.gain.value = 0;
+  source.connect(tap).connect(mute).connect(ctx.destination); // (it only runs when connected through)
   // a moment of the room, to know what quiet sounds like
   let total = 0;
   for (let i = 0; i < 10; i++) {
@@ -98,94 +119,155 @@ async function openMic() {
 function closeMic() {
   stream?.getTracks().forEach((t) => t.stop());
   ctx?.close();
-  stream = ctx = analyser = null;
+  stream = ctx = analyser = tap = null;
+  pcm = [];
+  heardSamples = 0;
+}
+
+function keep(data) {
+  pcm.push({ at: heardSamples, data });
+  heardSamples += data.length;
+  const oldest = Math.min(speech ? speech.from : Infinity, heardSamples - KEEP_S * ctx.sampleRate);
+  while (pcm.length && pcm[0].at + pcm[0].data.length < oldest) pcm.shift();
+}
+
+// the mic from sample `from` until now, as a 16 kHz .wav (what Whisper wants)
+function wavFrom(from) {
+  const parts = pcm.filter((p) => p.at + p.data.length > from);
+  const all = new Float32Array(parts.reduce((n, p) => n + p.data.length, 0));
+  let n = 0;
+  for (const p of parts) {
+    all.set(p.data, n);
+    n += p.data.length;
+  }
+  const skip = Math.max(0, from - (parts[0]?.at ?? from));
+  const step = ctx.sampleRate / 16000;
+  const out = new Int16Array(Math.max(0, Math.floor((all.length - skip) / step)));
+  for (let i = 0; i < out.length; i++) {
+    const a = skip + Math.floor(i * step), b = Math.max(a + 1, skip + Math.floor((i + 1) * step));
+    let sum = 0;
+    for (let j = a; j < b; j++) sum += all[j] || 0;
+    out[i] = Math.max(-1, Math.min(1, sum / (b - a))) * 32767;
+  }
+  const head = new DataView(new ArrayBuffer(44));
+  const text = (o, s) => [...s].forEach((c, i) => head.setUint8(o + i, c.charCodeAt(0)));
+  text(0, "RIFF"); head.setUint32(4, 36 + out.length * 2, true); text(8, "WAVEfmt ");
+  head.setUint32(16, 16, true); head.setUint16(20, 1, true); head.setUint16(22, 1, true);
+  head.setUint32(24, 16000, true); head.setUint32(28, 32000, true); head.setUint16(32, 2, true);
+  head.setUint16(34, 16, true); text(36, "data"); head.setUint32(40, out.length * 2, true);
+  return new Blob([head, out], { type: "audio/wav" });
 }
 
 const speechLevel = () => Math.max(0.015, floor * 3);
 const bargeLevel = () => Math.max(0.05, floor * 6);
 
-// Every frame: how loud it is, and what that means for where we are.
+// Every frame: how loud it is, and what that means for whose turn it is.
 function watch() {
   if (!analyser) return;
   const now = performance.now();
   const v = level();
   button.style.setProperty("--level", Math.min(1, v / (speechLevel() * 4)).toFixed(2));
+  const herVoice = !!turn && turn.sources.some((s) => ctx.currentTime < s.end + 0.1);
 
-  if (state === "listening") {
-    if (v > speechLevel()) {
-      if (!heardAt) heardAt = now;
-      quietSince = 0;
-    } else if (heardAt) {
-      quietSince ||= now;
-      if (now - quietSince > SILENCE_MS) finishListening();
-    } else if (now - listenStart > GIVE_UP_MS) {
-      end("Ended: nothing said for a while. Tap to talk again.");
+  if (!speech) {
+    const loud = v > (herVoice ? bargeLevel() : speechLevel());
+    recent.push({ at: now, ms: now - (recent[recent.length - 1]?.at ?? now), loud });
+    while (recent.length && now - recent[0].at > BARGE_WINDOW_MS) recent.shift();
+    const loudMs = recent.reduce((sum, f) => sum + (f.loud ? f.ms : 0), 0);
+    if (loud && (!herVoice || loudMs > BARGE_MS)) startSpeech(now);
+  } else if (v > speechLevel()) {
+    speech.quietSince = 0;
+    speech.result = null; // more words: what was written down so far isn't all of it
+  } else {
+    speech.quietSince ||= now;
+    const pause = now - speech.quietSince;
+    if (pause > SILENCE_MS && !speech.result && !speech.checking) check(speech);
+    const r = speech.result;
+    if (r && (!r.unfinished || pause > UNFINISHED_MS)) heard(r);
+  }
+  if (speech && now - speech.heardAt > LONGEST_MS && !speech.checking) check(speech, true);
+
+  if (turn) {
+    for (const s of turn.sources.filter((s) => ctx.currentTime >= s.end)) {
+      turn.said.push(s.text);
+      turn.sources.splice(turn.sources.indexOf(s), 1);
     }
-  } else if (state === "speaking") {
-    if (v > bargeLevel()) {
-      loudSince ||= now;
-      if (now - loudSince > BARGE_MS) interrupt();
-    } else loudSince = 0;
-    if (!abort && playing.length && ctx.currentTime > playEnd + 0.2) listen(); // done speaking: your turn
+    if (!speech) play();
+    if (turn.done && !turn.queue.length && !turn.sources.length && !turn.cut) finishTurn();
+  } else if (!speech && state === "listening" && now - listenStart > GIVE_UP_MS) {
+    end("Ended: nothing said for a while. Tap to talk again.");
   }
   requestAnimationFrame(watch);
 }
 
-function listen() {
-  stopPlaying();
-  chunks = [];
-  heardAt = quietSince = loudSince = 0;
-  listenStart = performance.now();
-  recorder = new MediaRecorder(stream);
-  recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
-  recorder.start();
+function startSpeech(now) {
+  speech = { from: Math.max(0, heardSamples - LEAD_S * ctx.sampleRate), heardAt: now, quietSince: 0, result: null,
+             checking: false };
+  recent = [];
+  if (turn) cut();
   setState("listening");
 }
 
-function finishListening() {
-  setState("thinking", "Writing down what you said…");
-  const rec = recorder;
-  recorder = null;
-  rec.onstop = () => heard(new Blob(chunks, { type: rec.mimeType || "audio/webm" }));
-  rec.stop();
-}
-
-// ---------- a turn ----------
-
-async function heard(blob) {
-  let text = "";
+// write down what you've said so far; once it's back (and you're still quiet), watch() decides
+async function check(s, force = false) {
+  s.checking = true;
+  let result = { text: "", unfinished: false, noises: true };
   try {
-    const res = await fetch("api/transcribe", { method: "POST", headers: { "Content-Type": blob.type }, body: blob });
+    const res = await fetch("api/transcribe", { method: "POST", headers: { "Content-Type": "audio/wav" },
+      body: wavFrom(s.from) });
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail);
-    text = data.text.trim();
+    result = { ...data, text: data.text.trim() };
   } catch (err) {
     warn(err.message || "Couldn't write down what you said.");
   }
-  if (state === "idle") return;
-  if (!text || /^[\s.,!?]*$/.test(text)) return listen(); // just a noise: keep listening
-  show("you", text);
-  answer(text);
+  s.checking = false;
+  if (speech !== s) return;
+  if (force) return heard(result);
+  if (s.quietSince) s.result = result; // still quiet: it's all of it
 }
 
-async function answer(text) {
+// a stretch of your talking is over: what it means
+function heard(result) {
+  speech = null;
+  let text = result.text;
+  if (!/[a-z0-9]/i.test(text) || (turn && result.noises)) { // a noise, or "mm-hmm" while she talks
+    if (turn) resume();
+    else setState("listening");
+    return;
+  }
+  if (turn) {
+    const together = nothingSaid(turn);
+    const old = turn;
+    cancelTurn();
+    if (together) { // she hadn't said anything yet: it was all one thing
+      text = `${old.text} ${text}`;
+      old.you.lastChild.textContent = text;
+      return answer(text, old.you);
+    }
+  }
+  answer(text, show("you", text));
+}
+
+// ---------- her answer ----------
+
+async function answer(text, you) {
+  const t = turn = { text, you, abort: new AbortController(), queue: [], sources: [], said: [], did: [], cut: null,
+                     done: false, messages: null, reply: show("hub", "") };
   setState("thinking");
   warn("");
-  abort = new AbortController();
-  const reply = show("hub", "");
-  let said = "";
   try {
     const res = await fetch("api/turn", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text, history, voice: voiceSelect.value }),
-      signal: abort.signal,
+      signal: t.abort.signal,
     });
     if (!res.ok) throw new Error((await res.json()).detail);
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
-    for (;;) {
+    while (turn === t) {
       const { value, done } = await reader.read();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
@@ -196,56 +278,94 @@ async function answer(text) {
         if (!line.trim()) continue;
         const event = JSON.parse(line);
         if (event.say) {
-          said += (said ? " " : "") + event.say;
-          reply.lastChild.textContent = said;
-          await play(event.audio);
+          const bytes = Uint8Array.from(atob(event.audio), (c) => c.charCodeAt(0));
+          t.queue.push({ text: event.say, buffer: await ctx.decodeAudioData(bytes.buffer) });
         } else if (event.did) {
-          reply.before(show("did", event.did)); // what it did, above what it says about it
+          t.did.push(event.did);
+          t.reply.before(show("did", event.did)); // what it did, above what it says about it
         } else if (event.error) {
           warn(event.error);
         } else if (event.done) {
-          history.push(...event.messages);
+          t.messages = event.messages;
         }
       }
     }
   } catch (err) {
     if (err.name !== "AbortError") warn(err.message || "Something went wrong. Is Code AI's model there?");
   }
-  abort = null;
-  if (!said) reply.remove();
-  if (state === "idle") return;
-  if (!playing.length) listen(); // nothing to say (or it failed): your turn
+  t.done = true;
 }
 
-// ---------- speaking ----------
-
-async function play(b64) {
-  const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-  const audio = await ctx.decodeAudioData(bytes.buffer);
-  if (state === "idle" || state === "listening") return;
-  const source = ctx.createBufferSource();
-  source.buffer = audio;
-  source.connect(ctx.destination);
-  const start = Math.max(ctx.currentTime + 0.05, playEnd);
-  source.start(start);
-  playEnd = start + audio.duration;
-  playing.push(source);
+// play her sentences that are ready, one after another
+function play() {
+  if (!turn.queue.length || state === "idle") return;
+  for (const item of turn.queue) {
+    const src = ctx.createBufferSource();
+    src.buffer = item.buffer;
+    src.connect(ctx.destination);
+    const last = turn.sources[turn.sources.length - 1];
+    const start = Math.max(ctx.currentTime + 0.05, last ? last.end : 0);
+    src.start(start);
+    turn.sources.push({ ...item, src, start, end: start + item.buffer.duration });
+  }
+  turn.queue = [];
+  showSaid(turn);
   setState("speaking");
 }
 
-function stopPlaying() {
-  for (const s of playing) {
-    try { s.stop(); } catch { /* already done */ }
-  }
-  playing = [];
-  playEnd = 0;
+function showSaid(t, cutText = "") {
+  const words = [...t.said, ...t.sources.map((s) => s.text)].join(" ");
+  t.reply.lastChild.textContent = `${words} ${cutText}`.trim();
 }
 
-function interrupt() {
-  abort?.abort();
-  abort = null;
-  listen();
-  heardAt = performance.now(); // you're already talking
+// you started talking over her: she stops (the sentence she was on, and what's left, wait in case it wasn't you)
+function cut() {
+  const now = ctx.currentTime;
+  const ahead = [];
+  for (const s of turn.sources) {
+    try { s.src.stop(); } catch { /* already done */ }
+    if (s.start <= now && now < s.end) turn.cut = { item: s, fraction: (now - s.start) / (s.end - s.start) };
+    else if (s.start > now) ahead.push({ text: s.text, buffer: s.buffer });
+  }
+  turn.sources = [];
+  turn.queue = [...ahead, ...turn.queue];
+}
+
+// it wasn't you after all: she says that sentence again from its start, and carries on
+function resume() {
+  if (turn.cut) turn.queue.unshift({ text: turn.cut.item.text, buffer: turn.cut.item.buffer });
+  turn.cut = null;
+  setState(turn.queue.length ? "speaking" : "thinking");
+}
+
+const nothingSaid = (t) => !t.said.length && !t.cut && !t.did.length && !t.sources.length;
+
+// she stops for good: kept is what you asked and what she got to say (cut off: "…")
+function cancelTurn() {
+  const t = turn;
+  turn = null;
+  t.abort.abort();
+  for (const s of t.sources) {
+    try { s.src.stop(); } catch { /* already done */ }
+  }
+  let said = t.said.join(" ");
+  if (t.cut) {
+    const words = t.cut.item.text.split(" ");
+    said = `${said} ${words.slice(0, Math.floor(words.length * t.cut.fraction)).join(" ")}…`.trim();
+  }
+  t.reply.lastChild.textContent = said;
+  if (!said) t.reply.remove();
+  if (t.did.length) said = `(Done: ${t.did.join("; ")}) ${said}`.trim();
+  if (said) history.push({ role: "user", content: t.text }, { role: "assistant", content: said });
+}
+
+function finishTurn() {
+  const t = turn;
+  turn = null;
+  if (t.messages) history.push(...t.messages);
+  if (!t.said.length) t.reply.remove();
+  listenStart = performance.now();
+  setState("listening");
 }
 
 // ---------- start and end ----------
@@ -254,18 +374,13 @@ async function begin() {
   warn("");
   if (!(await openMic())) return;
   await ctx.resume();
-  listen();
+  listenStart = performance.now();
+  setState("listening");
 }
 
 function end(words) {
-  abort?.abort();
-  abort = null;
-  if (recorder && recorder.state !== "inactive") {
-    recorder.onstop = null;
-    recorder.stop();
-  }
-  recorder = null;
-  stopPlaying();
+  if (turn) cancelTurn();
+  speech = null;
   closeMic();
   setState("idle", words);
 }
@@ -318,7 +433,7 @@ $("hear").addEventListener("click", async () => {
 const always = $("always");
 const STATE_WORDS = {
   off: "", waiting: "Waiting for the wake word", listening: "Listening to you…",
-  thinking: "Thinking…", speaking: "Speaking (say the wake word to interrupt)",
+  thinking: "Thinking…", speaking: "Speaking (talk over her to interrupt)",
 };
 let shownLog = 0;
 

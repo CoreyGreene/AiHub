@@ -46,6 +46,10 @@ The page's picker saves the one used.
 - `server/brain.py`: one turn. It streams the answer from Code AI's `/api/chat` through AiHub, speaks each sentence
   as soon as it's complete, and runs the actions the model asks for.
 - `server/listener.py`: Always listening (sounddevice for the mic and speakers, openWakeWord for the wake word).
+- **Taking turns** (both ways): the mic is heard the whole time. Talking while she thinks: she waits, and if she
+  hadn't said anything yet it's all asked together. Talking over her: she stops ("mm-hmm", or her own voice in the
+  mic, and she carries on). A pause after words that sound unfinished ("...and", "um") waits longer.
+  `server/turns.py` checks the words; `barge_seconds` and `unfinished_pause_seconds` in settings.json tune it.
 - `web/`: the page (plain HTML, CSS and JS).
 - Models (in AiHub's `SoundModels`): Whisper, the voices, and `openWakeWord/` (the wake word and its two helpers).
   Nothing is downloaded while it runs.
