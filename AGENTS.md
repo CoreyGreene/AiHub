@@ -63,6 +63,10 @@ Ctrl+C stops the hub and every tool it started.
   on; the words are added to the box.
 - **Autostart:** `autostart` in `hub/settings.local.json` lists tools started with the hub (Talk adds itself while
   Always listening is on: `POST /hub/api/apps/{id}/autostart`). Tools are told the hub's address (`AIHUB_URL`).
+- **Mac app:** `mac/` (Swift, AppKit + WKWebView, built by `mac/build.sh`, no Xcode project). Opening it starts the
+  hub (`start.py`, which becomes the hub process, so a SIGINT stops its tools first) and shows the same pages in a
+  window; Quit stops it, also a hub that was already running (started in Terminal, say). It owns the mic and Bluetooth
+  permissions for everything the hub starts.
 - **Settings:** `hub/settings.json` (shared: tiles, ports, models folders) + `hub/settings.local.json` (this machine).
 
 ## Rules

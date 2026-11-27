@@ -58,7 +58,12 @@ def main() -> None:
 
     ensure_venv()
     cmd = [str(venv_python()), "-m", "hub", "--host", args.host, "--port", str(args.port)]
-    sys.exit(subprocess.call(cmd, cwd=ROOT))
+    if os.name == "nt":
+        sys.exit(subprocess.call(cmd, cwd=ROOT))
+    # Become the hub (same process), so Ctrl+C, or the Mac app's Quit, reaches it directly and it stops its
+    # tools before it ends.
+    os.chdir(ROOT)
+    os.execv(cmd[0], cmd)
 
 
 if __name__ == "__main__":

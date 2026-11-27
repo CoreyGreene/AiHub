@@ -10,6 +10,9 @@ python3 start.py              # http://localhost:8000
 python3 start.py --port 9000  # another port
 ```
 
+Or as a Mac app: `./mac/build.sh --install` once, then open **AI Hub** like any app. It starts the hub and shows it
+in a window; your phone still connects as before (its menu bar icon has **Open on Your Phone…**). See `mac/README.md`.
+
 Each tool lives in `apps/` with its own README. Set the folder that holds your AI models in
 `hub/settings.local.json`:
 

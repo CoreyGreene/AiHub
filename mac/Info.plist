@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>AI Hub</string>
+  <key>CFBundleDisplayName</key><string>AI Hub</string>
+  <key>CFBundleExecutable</key><string>AI Hub</string>
+  <key>CFBundleIdentifier</key><string>local.aihub.mac</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>AI Hub listens for your voice: Talk's Always listening, and the mic buttons on its pages.</string>
+  <key>NSBluetoothAlwaysUsageDescription</key>
+  <string>AI Hub's Lights tool talks to your lights over Bluetooth.</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>AI Hub lets your phone open it over your home network.</string>
+  <key>NSAppTransportSecurity</key>
+  <dict><key>NSAllowsLocalNetworking</key><true/></dict>
+  <!-- Filled in by build.sh: the AiHub folder this app runs (start.py there). -->
+  <key>AIHubFolder</key><string>__AIHUB_FOLDER__</string>
+</dict>
+</plist>
