@@ -1,0 +1,109 @@
+"""Finder AI's server.
+
+    GET    /api/browse?path=        the folder picker: top folders, or the folders inside one
+    POST   /api/folder              {"parent", "name"}: make a new (output) folder
+    GET    /api/projects            every project: name, source, output, and whether both folders are still there
+    POST   /api/projects            {"name", "source", "output", "old_name"?}: add or change one
+    DELETE /api/projects/{name}     forget one (its output folder is left alone)
+    POST   /api/projects/{name}/build  start building its notes (one build at a time)
+    GET    /api/build               the build: state, done/total, made, unchanged, current file, left out, errors
+    POST   /api/build/stop          stop it after the file it's on
+    GET    /api/projects/{name}/search?q=&limit=10&check=false
+                                    files best first: path, score, meaning, words (a keyword hit), lines, note;
+                                    check=true: Code AI's model reads the top 5 and marks which fit
+    /                               the page (web/)
+"""
+
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import notes, projects, search, settings
+
+WEB = Path(__file__).resolve().parent.parent / "web"
+app = FastAPI()
+
+
+class FolderBody(BaseModel):
+    parent: str
+    name: str
+
+
+class ProjectBody(BaseModel):
+    name: str
+    source: str
+    output: str
+    old_name: str = ""
+
+
+def _run(fn, *args):
+    try:
+        return fn(*args)
+    except projects.ProjectError as err:
+        raise HTTPException(400, str(err))
+
+
+@app.get("/api/browse")
+def browse(path: str = ""):
+    return _run(projects.browse, path)
+
+
+@app.post("/api/folder")
+def make_folder(body: FolderBody):
+    return {"path": _run(projects.make_folder, body.parent, body.name)}
+
+
+@app.get("/api/projects")
+def list_projects():
+    return {"projects": projects.all_projects()}
+
+
+@app.post("/api/projects")
+def save_project(body: ProjectBody):
+    return _run(projects.save, body.name, body.source, body.output, body.old_name)
+
+
+@app.delete("/api/projects/{name}")
+def remove_project(name: str):
+    _run(projects.remove, name)
+    return {"ok": True}
+
+
+@app.post("/api/projects/{name}/build")
+def start_build(name: str):
+    project = next((p for p in projects.all_projects() if p["name"] == name), None)
+    if project is None:
+        raise HTTPException(404, f"No project called {name}.")
+    try:
+        return notes.build.start(project)
+    except notes.BuildError as err:
+        raise HTTPException(409, str(err))
+
+
+@app.get("/api/build")
+def build_state():
+    return notes.build.view()
+
+
+@app.post("/api/build/stop")
+def stop_build():
+    notes.build.request_stop()
+    return notes.build.view()
+
+
+@app.get("/api/projects/{name}/search")
+def search_project(name: str, q: str = "", limit: int = 10, check: bool = False):
+    project = next((p for p in projects.all_projects() if p["name"] == name), None)
+    if project is None:
+        raise HTTPException(404, f"No project called {name}.")
+    cfg = settings.load()
+    try:
+        found = search.search(Path(project["output"]), q, cfg, max(1, min(limit, 50)))
+        return search.check(found, cfg) if check else found
+    except search.SearchError as err:
+        raise HTTPException(400, str(err))
+
+
+app.mount("/", StaticFiles(directory=WEB, html=True), name="web")

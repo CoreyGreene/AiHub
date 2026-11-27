@@ -1,0 +1,38 @@
+{
+  "_about": "How Finder AI runs. To change something on this machine only, put just those keys in server/settings.local.json; it is never committed.",
+
+  "_folders": "Folders the picker may show, each {name, path}. Set in settings.local.json, since they're this machine's paths. Empty: your Desktop and Documents.",
+  "folders": [],
+
+  "_skip": "Folder names never shown in the picker or read when indexing.",
+  "skip": [".git", "node_modules", ".venv", "__pycache__", "build", "DerivedData"],
+
+  "_skip_starting": "Folder names starting with any of these are skipped too (build-gcc, build-floatcheck ...).",
+  "skip_starting": ["build"],
+
+  "_skip_ext": "File endings never read: pictures, models, sound, archives and the like.",
+  "skip_ext": [".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".icns", ".psd", ".glb", ".gltf", ".fbx", ".obj", ".blend",
+               ".wav", ".mp3", ".ogg", ".mp4", ".mov", ".zip", ".gz", ".tar", ".dmg", ".pdf", ".safetensors", ".bin",
+               ".gguf", ".npz", ".sqlite", ".db", ".lock", ".DS_Store"],
+
+  "_max_file_kb": "Bigger files are skipped (generated tables, logs).",
+  "max_file_kb": 512,
+
+  "_piece_chars": "A file longer than this gets a note per piece (split at blank lines), so the model sees all of it.",
+  "piece_chars": 24000,
+
+  "_hub": "Where AiHub runs; notes are written by Code AI through it. AIHUB_URL (set by the hub) wins.",
+  "hub": "http://127.0.0.1:8000",
+
+  "_note_model": "Code AI's model that writes the notes (its id in Code AI's model list).",
+  "note_model": "gemma-26b",
+
+  "_models_dir": "Where Finder's own models are (GeneralModels). Started by AiHub, AIHUB_MODELS_DIR wins; set this in settings.local.json to run it on its own.",
+  "models_dir": "",
+
+  "_embed_model": "The embedding model's folder in models_dir: model.onnx and tokenizer.json (BERT-style, CLS pooling, e.g. bge-small-en-v1.5). Changing it remakes every vector on the next build (the notes stay).",
+  "embed_model": "bge-small-en-v1.5",
+
+  "_query_prefix": "Put before a question when searching (bge models want it; notes get none).",
+  "query_prefix": "Represent this sentence for searching relevant passages: "
+}

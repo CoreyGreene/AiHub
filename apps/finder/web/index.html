@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Finder AI</title>
+  <link rel="stylesheet" href="finder.css">
+</head>
+<body>
+  <main>
+    <h1>Finder</h1>
+    <p class="muted">Pick a folder to index and an output folder. Finder writes a short note about every file, so it
+      can tell you which files a task is about.</p>
+    <p class="note" id="note" hidden></p>
+
+    <div class="card building" id="build" hidden>
+      <div class="row spread">
+        <h2 id="build-title"></h2>
+        <button class="button small" id="build-stop" type="button">Stop</button>
+      </div>
+      <progress id="build-bar" max="1" value="0"></progress>
+      <p class="small" id="build-line"></p>
+      <details id="build-left" hidden><summary class="small muted"></summary><ul class="small"></ul></details>
+      <details id="build-errors" hidden><summary class="small note"></summary><ul class="small"></ul></details>
+    </div>
+
+    <h3>Search</h3>
+    <form class="card" id="search">
+      <div class="row wrap-tight">
+        <select id="search-project" aria-label="Project"></select>
+      </div>
+      <input id="q" type="text" autocomplete="off" placeholder="What's the task? e.g. how fast planets spin">
+      <label class="check"><input id="search-check" type="checkbox"> Have Gemma check which really fit (slower)</label>
+      <button class="button primary" id="search-go" type="submit">Find files</button>
+      <p class="muted small" id="search-line" hidden></p>
+      <ol class="results" id="results"></ol>
+    </form>
+
+    <h3>Your projects</h3>
+    <section id="projects"><p class="muted small">Loading…</p></section>
+
+    <h3 id="form-title">New project</h3>
+    <form class="card" id="form">
+      <label class="field">
+        <span>Name</span>
+        <input id="name" type="text" autocomplete="off" placeholder="Space game" required>
+      </label>
+      <div class="field">
+        <span>Folder to index</span>
+        <div class="row">
+          <span class="path" id="source-path">Not picked</span>
+          <button class="button small" id="pick-source" type="button">Pick</button>
+        </div>
+      </div>
+      <div class="field">
+        <span>Output folder <span class="muted small">(where the index goes; start with an empty one)</span></span>
+        <div class="row">
+          <span class="path" id="output-path">Not picked</span>
+          <button class="button small" id="pick-output" type="button">Pick</button>
+        </div>
+      </div>
+      <div class="row">
+        <button class="button primary" id="save" type="submit">Save</button>
+        <button class="button" id="cancel-edit" type="button" hidden>Cancel</button>
+      </div>
+    </form>
+  </main>
+
+  <template id="card">
+    <div class="card project">
+      <h2 class="name"></h2>
+      <p class="small"><span class="muted">Indexes</span> <span class="source"></span></p>
+      <p class="small"><span class="muted">Output</span> <span class="output"></span></p>
+      <p class="small muted built"></p>
+      <p class="note small missing" hidden></p>
+      <div class="row wrap">
+        <button class="button primary build" type="button">Build</button>
+        <button class="button edit" type="button">Change</button>
+        <button class="button forget" type="button">Forget</button>
+      </div>
+    </div>
+  </template>
+
+  <dialog id="picker" class="picker">
+    <div class="row spread">
+      <strong id="picker-title">Choose a folder</strong>
+      <button class="button small" id="picker-close" type="button">Cancel</button>
+    </div>
+    <div class="row picker-where">
+      <button class="button small" id="picker-up" type="button">↑ Up</button>
+      <span class="path" id="picker-path"></span>
+    </div>
+    <div class="picker-list" id="picker-list"></div>
+    <form class="row" id="picker-new" hidden>
+      <input id="picker-new-name" type="text" autocomplete="off" placeholder="New folder name">
+      <button class="button small" type="submit">Make</button>
+    </form>
+    <p class="note small" id="picker-error" hidden></p>
+    <button class="button primary" id="picker-use" type="button">Use this folder</button>
+  </dialog>
+
+  <script type="module" src="finder.js"></script>
+</body>
+</html>
