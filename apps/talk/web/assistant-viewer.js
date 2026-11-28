@@ -3,8 +3,7 @@
 // Talk test: says a sentence in her voice, and she moves (and her mouth opens) with it, as when she answers.
 
 import * as THREE from "three";
-import { Character } from "/hub/avatar/character.js";
-import { TRASH_LOOK } from "/hub/avatar/activities.js";
+import { Character, surroundings } from "/hub/avatar/character.js";
 
 const $ = (id) => document.getElementById(id);
 const box = $("viewer");
@@ -13,7 +12,9 @@ renderer.setPixelRatio(devicePixelRatio);
 box.append(renderer.domElement);
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(30, 1, 0.01, 50);
-scene.add(new THREE.HemisphereLight(0xffffff, 0x556070, 2.2));
+scene.add(new THREE.HemisphereLight(0xffffff, 0x556070, 1.7));
+scene.environment = surroundings(renderer);
+scene.environmentIntensity = 0.6;
 const sun = new THREE.DirectionalLight(0xffffff, 1.6);
 sun.position.set(-0.6, 1.2, 1.5);
 scene.add(sun);
@@ -41,7 +42,7 @@ function frame(target) {
   if (target === "face") {
     const head = her.headPosition();
     look.at.set(0, head.y + her.height * 0.04, 0);
-    look.distance = her.height * 0.42;
+    look.distance = her.height * (her.bones.Head ? 0.42 : 1);  // without bones: a guess, from further back
   } else {
     look.at.set(0, her.height * 0.52, 0);
     look.distance = her.height * 2.7;
@@ -108,19 +109,60 @@ $("viewer-pause").addEventListener("click", () => {
 });
 $("viewer-slow").addEventListener("click", () => { slow = !slow; pressed($("viewer-slow"), slow); });
 
-// ---- everything she can do, in one list: made in code (here and in /hub/avatar/), and her model's own ----
-const MADE = [
+// ---- everything she can do, in one list: her moves (/hub/avatar/moves.js, and any added), and her model's own ----
+const ALWAYS = [
   { id: "stand", name: "Standing", about: "What she does when nothing else is going on: arms down, breathing." },
   { id: "talk", name: "Talking", about: "Her voice moves her head, and opens her mouth (a sentence in her voice)." },
-  { id: "sit", name: "Sit on the floor", about: "Legs out, hands in her lap, looking about. On her own, now and then." },
-  { id: "read", name: "Read a book", about: "Sits and reads; a page turns every 7 seconds." },
-  { id: "stretch", name: "Stretch", about: "Arms up over her head, leaning side to side." },
-  { id: "look_away", name: "Look away", about: "Her back to you, looking about. (Turned around here.)" },
-  { id: "shine", name: "Polish an icon", about: "Bends down and rubs in circles. On the desktop: beside a Dock icon." },
-  { id: "trash", name: "Look in the Trash", about: "Rummages, turns to you, arms up: \"empty it!\" Plays again every 8 s." },
 ];
 const FROM_MODEL = { walking_woman: "Her walk on the desktop.", walking: "Another walk.", running: "When she has far to go." };
 let picked = "stand";
+let moveInfo = new Map();  // the hub's word on each move: {built_in, off} (turned off: her folder's moves.json)
+let removing = "";         // Remove pressed once: press again to be sure
+
+async function loadMoveInfo() {
+  try {
+    const data = await fetch("/hub/api/avatar/moves", { cache: "no-store" }).then((r) => r.json());
+    moveInfo = new Map(data.moves.map((m) => [m.name, m]));
+  } catch { /* the hub is restarting */ }
+}
+
+function showMoveTools() {
+  const m = moveInfo.get(picked);
+  $("move-tools").hidden = !m;
+  if (!m) return;
+  $("move-off").textContent = m.off ? "Turn back on" : "Turn off";
+  $("move-remove").hidden = m.built_in;
+  $("move-remove").textContent = removing === picked ? "Sure? Remove it" : "Remove";
+}
+
+$("move-off").addEventListener("click", async () => {
+  const m = moveInfo.get(picked);
+  if (!m) return;
+  const res = await fetch(`/hub/api/avatar/moves/${m.name}/off`, { method: "POST",
+    headers: { "Content-Type": "application/json" }, body: JSON.stringify({ off: !m.off }) });
+  const data = await res.json();
+  $("viewer-state").textContent = data.message || data.detail;
+  await loadMoveInfo();
+  showAnims();
+  showMoveTools();
+});
+
+$("move-remove").addEventListener("click", async () => {  // two taps: no pop-up
+  if (removing !== picked) { removing = picked; return showMoveTools(); }
+  removing = "";
+  const res = await fetch(`/hub/api/avatar/moves/${picked}`, { method: "DELETE" });
+  const data = await res.json();
+  $("viewer-state").textContent = data.message || data.detail;
+  if (res.ok) {
+    her.doActivity(null, { fast: true });
+    gone.add(picked);
+    picked = "stand";
+  }
+  await loadMoveInfo();
+  showAnims();
+  showMoveTools();
+});
+const gone = new Set();  // removed while this page is open (her character still holds them)
 
 function choose(item) {
   picked = item.id;
@@ -129,14 +171,16 @@ function choose(item) {
   turnY = 0;
   if (item.clip) her.play(item.clip);
   else if (item.id === "talk") $("talk-test").click();
-  else if (item.id !== "stand") {
+  else if (item.move) {  // seen from where it shows best: from behind, from the side, or a little turned
     her.doActivity(item.id);
-    turnY = item.id === "look_away" ? Math.PI : item.id === "shine" || item.id === "trash" ? -Math.PI / 2 : 0.5;
+    turnY = item.move.face === "away" ? Math.PI : item.move.needs ? -Math.PI / 2 : 0.5;
   }
   if (item.id === "stand" || item.id === "talk") turnY = 0;
   $("anim-title").textContent = item.name;
   $("viewer-state").textContent = item.about;
   for (const b of $("anims").querySelectorAll(".anim")) pressed(b, b.dataset.id === item.id);
+  if (removing !== item.id) removing = "";
+  showMoveTools();
 }
 
 function showAnims() {
@@ -165,7 +209,9 @@ function showAnims() {
   };
   const clips = [...her.clips.keys()].map((clip) => ({ id: `clip:${clip}`, clip, name: clip.replace(/_/g, " "),
     about: FROM_MODEL[clip.toLowerCase()] || "From her 3D model's file." }));
-  $("anims").replaceChildren(group("Made in code (basic: to be refined)", MADE),
+  const moves = her.activities.list().filter((move) => !gone.has(move.name)).map((move) => ({ id: move.name,
+    name: move.title + (moveInfo.get(move.name)?.off ? " (off)" : ""), about: move.about, move }));
+  $("anims").replaceChildren(group("Her moves", [...ALWAYS, ...moves]),
     group(`From her 3D model (${clips.length})`, clips));
 }
 
@@ -212,20 +258,24 @@ function voiceNow() {
 }
 
 // ---- every frame ----
-let last = performance.now();
+let last = performance.now(), clock = 0;  // clock: her time, seconds (slowed by Slow, stopped by Pause)
 const eye = new THREE.Vector3();
 
 function draw(now) {
-  const dt = Math.min(0.1, (now - last) / 1000) * (slow ? 0.35 : 1);
+  const dt = paused ? 0 : Math.max(0, Math.min(0.1, (now - last) / 1000)) * (slow ? 0.35 : 1);
   last = now;
+  clock += dt;
   if (her) {
     const voice = voiceNow();
-    her.update(paused ? 0 : dt, now / 1000 * (slow ? 0.35 : 1),
-      { speaking: !!talking, voice, attention: true });
-    // the Trash one, as on the desktop: she turns to you partway through, and here it plays again and again
-    const since = her.activity ? now / 1000 * (slow ? 0.35 : 1) - her.activity.started : 0;
-    if (her.doing === "trash" && since > TRASH_LOOK) turnY += (0 - turnY) * Math.min(1, dt * 8);
-    if (her.doing === "trash" && since > 8) { her.doActivity(null, { fast: true }); her.doActivity("trash"); turnY = -Math.PI / 2; }
+    her.update(dt, clock, { speaking: !!talking, voice, attention: true });
+    // as on the desktop: a move may turn her to you partway through; here a move that ends plays again
+    const move = her.doing && her.activities.list().find((m) => m.name === her.doing);
+    if (move?.faceYouAt != null && her.since > move.faceYouAt) turnY += (0 - turnY) * Math.min(1, dt * 8);
+    if (move && move.seconds[0] === move.seconds[1] && her.since > move.seconds[1] + 1) {
+      her.doActivity(null, { fast: true });
+      her.doActivity(move.name);
+      turnY = move.face === "away" ? Math.PI : move.needs ? -Math.PI / 2 : 0.5;
+    }
     her.root.rotation.y = turnY;
     her.root.position.y = her.lift;  // sitting: lower
   }
@@ -244,13 +294,14 @@ function tick(now) {
 // for checking her where the page isn't drawing (a hidden tab): run frames now
 window.viewer = {
   step(seconds = 0.5) {
-    const from = performance.now();
-    for (let t = 0; t <= seconds * 1000; t += 25) draw(from + t);
+    for (let t = 0; t <= seconds * 1000; t += 25) draw(last + 25);
+    last = performance.now();
     return !!her;
   },
   get her() { return her; },
   turn(y) { turnY = y; },
   frame(target) { view = target; frame(target); },
+  look,  // where the camera looks ({at, distance}): change it for a closer look
   /** The point on her under a spot in the page (client px): {world, head (in her head bone's own space)}, or null. */
   pick(clientX, clientY) {
     const r = renderer.domElement.getBoundingClientRect();
@@ -281,6 +332,7 @@ window.viewer = {
     floor.scale.setScalar(her.height / 1.7);
     frame(view);
     camera.position.set(0, look.at.y, look.distance);
+    await loadMoveInfo();
     showAnims();
     $("viewer-state").textContent = her.mouth ? "Ready." : "Ready. Her mouth isn't marked yet: Mark her mouth, then click her lips.";
   } catch (err) {

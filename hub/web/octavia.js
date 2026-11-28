@@ -14,8 +14,7 @@
 // Mac app says where they are: setDock). Talking to her stops it at once: she stands and turns to you.
 
 import * as THREE from "three";
-import { Character } from "./avatar/character.js";
-import { TRASH_LOOK } from "./avatar/activities.js";
+import { Character, surroundings } from "./avatar/character.js";
 
 const GROUND = 6;            // px from the bottom of the window to her feet
 const WALK_SPEED = 1.05;     // metres a second at her walking pace
@@ -33,10 +32,9 @@ let me = { x: 0, target: null, facing: 0, nextWalk: Infinity, scale: 1, heightPx
 let screens = { count: 1, other: null };  // from the Mac app: how many, and which side the other one is on
 let dock = { here: false, icons: [], trash: 0 };  // from the Mac app: the Dock's icons on her screen {name, x, w, y},
                                                  // if it's here, and how many things are in the Trash
-// things she does on her own: how long (seconds), and how likely, against a plain walk (weight 4)
-const DOING = { sit: [30, 60, 1], read: [40, 70, 1], stretch: [9, 13, 1], look_away: [8, 14, 1],
-                shine: [7, 10, 1.5], trash: [7, 7, 1] };
-const DOCK_ONES = new Set(["shine", "trash"]);
+let movesGone = new Set();  // removed while this page was open (her character still holds them)
+let movesOff = new Set();  // moves turned off (her folder's moves.json): never done on her own
+let moves = new Map();  // things she does on her own (avatar/moves.js), by name: how long, how likely, where
 const sparkles = [];  // after she polishes an icon
 const margin = () => me.scale * 0.6;
 let width = innerWidth, height = innerHeight;
@@ -49,7 +47,9 @@ document.body.append(renderer.domElement);
 const scene = new THREE.Scene();
 const camera = new THREE.OrthographicCamera(0, width, height, 0, -2000, 2000);
 camera.position.z = 1000;
-scene.add(new THREE.HemisphereLight(0xffffff, 0x556070, 2.2));
+scene.add(new THREE.HemisphereLight(0xffffff, 0x556070, 1.7));
+scene.environment = surroundings(renderer);
+scene.environmentIntensity = 0.6;
 const sun = new THREE.DirectionalLight(0xffffff, 1.6);
 sun.position.set(-0.4, 1, 1);
 scene.add(sun);
@@ -97,6 +97,8 @@ async function load() {
   lively = info.lively;
   if (!info.model) return console.warn("No 3D model for the assistant (avatar in hub/settings.json).");
   her = await Character.load(info);
+  moves = new Map(her.activities.list().map((move) => [move.name, move]));
+  movesOff = new Set(info.moves_off || []);
   scene.add(ground, her.root);
   setSize(info.height_px);
   const saved = Number(localStorage.getItem("octavia-x"));
@@ -131,10 +133,11 @@ listen();
 // ---- doing something on her own ----
 function pickSomething(now) {
   const options = [["walk", 4]];
-  for (const [name, [, , weight]] of Object.entries(DOING)) {
-    if (DOCK_ONES.has(name) && !(dock.here && dock.icons.length)) continue;  // the Dock is on the other monitor
-    if (name === "trash" && !(dock.trash > 0)) continue;                      // nothing in it to complain about
-    options.push([name, weight]);
+  for (const move of moves.values()) {
+    if (movesOff.has(move.name)) continue;
+    if (move.needs && !(dock.here && dock.icons.length)) continue;  // the Dock is on the other monitor
+    if (move.needs === "trash" && !(dock.trash > 0)) continue;       // nothing in it to complain about
+    options.push([move.name, move.chance]);  // against a plain walk (4)
   }
   let r = Math.random() * options.reduce((sum, [, w]) => sum + w, 0);
   const [name] = options.find(([, w]) => (r -= w) < 0) || options[0];
@@ -145,17 +148,21 @@ function pickSomething(now) {
     me.target = Math.min(width - margin(), Math.max(margin(), x));
     return;
   }
-  if (DOCK_ONES.has(name)) return toTheDock(name);
+  if (moves.get(name).needs) return toTheDock(name);
   start(name, now);
 }
 
 // walk to beside a Dock icon (the Trash, or any other), on the side with room; there, face it and start
-function toTheDock(name) {
+function toTheDock(name, target = "") {
   {
     const trash = dock.icons.find((i) => /trash|bin/i.test(i.name)) || dock.icons[dock.icons.length - 1];
     const others = dock.icons.filter((i) => i !== trash);
-    const icon = name === "trash" ? trash : others[Math.floor(Math.random() * others.length)] || trash;
-    const reach = me.heightPx * (name === "trash" ? 0.28 : 0.32);  // how far from it she stands
+    const forTrash = moves.get(name).needs === "trash";
+    const want = target.toLowerCase().trim();  // an icon asked for by name ("Safari"), if it's there
+    const named = want && others.find((i) => i.name.toLowerCase() === want)
+      || want && others.find((i) => i.name.toLowerCase().includes(want) || want.includes(i.name.toLowerCase()));
+    const icon = forTrash ? trash : named || others[Math.floor(Math.random() * others.length)] || trash;
+    const reach = me.heightPx * (forTrash ? 0.28 : 0.32);  // how far from it she stands
     const side = icon.x + reach < width - margin() ? 1 : -1;          // to its right, unless there's no room
     me.pending = { name, icon, faceDir: -side };
     me.target = icon.x + side * reach;
@@ -164,18 +171,22 @@ function toTheDock(name) {
 }
 
 function start(name, now) {
-  const [lo, hi] = DOING[name];
+  const move = moves.get(name), [lo, hi] = move.seconds;
   her.doActivity(name);
   me.doingSince = now;
   me.doingUntil = now + 1000 * (lo + Math.random() * (hi - lo));
-  me.faceAway = name === "look_away";
+  me.faceAway = move.face === "away";
+  me.faceYouAt = move.faceYouAt;
 }
 
 function finish(now, { fast = false } = {}) {
   const was = her.doing;
+  reportPlayed(!fast);
   her.doActivity(null, { fast });
   if (was === "shine" && me.icon && !fast) sparkle(me.icon);
   me.doingUntil = 0;
+  me.asked = false;
+  me.emptied = false;
   me.faceAway = false;
   me.faceDir = 0;
   me.icon = null;
@@ -227,6 +238,7 @@ function twinkle(now) {
 // ---- told where to go ----
 function go(place) {
   if (!her) return;
+  if (me.command === "to_activity") { me.command = null; me.pending = null; reportPlayed(false); }  // was on her way to do one
   const now = performance.now();
   if (place === "other_monitor") {
     if (!screens.other) return;  // only one screen
@@ -262,9 +274,51 @@ function arrived(now) {
   if (command === "enter") me.nextWalk = soon();
 }
 
+// ---- told to do a move (Talk's move tool): learned first if it's new, then done now, facing you, even while she's
+// talking (a move you asked for isn't stopped by your talking to her) ----
+// a move asked for has ended: tell the hub (Talk waits for it before saying it's done)
+function reportPlayed(done) {
+  const id = me.playId;
+  me.playId = "";
+  if (id) fetch("/hub/api/avatar/played", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id, done }) }).catch(() => {});
+}
+
+function doMove(name, move, target = "", playId = "") {
+  if (!her) return;
+  if (her.doing || me.command === "to_activity") finish(performance.now(), { fast: true });  // ends one asked before
+  me.playId = playId;
+  if (move && !her.activities.add(move)) { console.warn("A move that couldn't be read:", move); return reportPlayed(false); }
+  if (move) movesGone.delete(name);  // learned again
+  moves = new Map(her.activities.list().filter((m) => !movesGone.has(m.name)).map((m) => [m.name, m]));
+  if (!moves.has(name)) { console.warn("No move called", name); return reportPlayed(false); }
+  const now = performance.now();
+  if (me.command === "to_activity") { me.command = null; me.pending = null; }
+  me.target = null;
+  me.asked = true;
+  if (moves.get(name).needs) {  // a Dock one: walk over to the icon first (only if the Dock is on her screen)
+    if (!(dock.here && dock.icons.length)) { console.warn("The Dock isn't on her screen"); return reportPlayed(false); }
+    return toTheDock(name, target);
+  }
+  start(name, now);
+}
+
 function listenForCommands() {
   const events = new EventSource("/hub/api/avatar/events");
-  events.onmessage = (e) => go(JSON.parse(e.data).go);
+  events.onmessage = (e) => {
+    const said = JSON.parse(e.data);
+    if (said.go) go(said.go);
+    if (said.play) doMove(said.play, said.move, said.target || "", said.id || "");
+    if (said.off) {  // turned off: she stops it if she's doing it on her own
+      movesOff = new Set(said.off);
+      if (her?.doing && movesOff.has(her.doing) && !me.asked) finish(performance.now(), { fast: true });
+    }
+    if (said.removed) {  // removed: forgotten, and stopped if she's doing it
+      if (her?.doing === said.removed) finish(performance.now(), { fast: true });
+      moves.delete(said.removed);
+      movesGone.add(said.removed);
+    }
+  };
   events.onerror = () => {
     if (events.readyState === EventSource.CLOSED) setTimeout(listenForCommands, 5000);
   };
@@ -286,12 +340,21 @@ function frame(now) {
   const attention = ATTENTION.has(talk.state) || now - calmSince < 4000;
 
   // you spoke to her: whatever she was doing on her own, she stops at once (stands, turns to you)
-  if (attention && (her.doing || me.command === "to_activity")) {
+  if (attention && !me.asked && (her.doing || me.command === "to_activity")) {
     if (me.command === "to_activity") { me.command = null; me.pending = null; me.target = null; }
     finish(now, { fast: true });
   }
   if (her.doing && now > me.doingUntil) finish(now);
-  if (her.doing === "trash" && now - me.doingSince > TRASH_LOOK * 1000) me.faceDir = 0;  // turn to you: "why?!"
+  if (her.doing && me.faceYouAt != null && now - me.doingSince > me.faceYouAt * 1000) me.faceDir = 0;  // turn to you: "why?!"
+  // emptying the Trash: once she's rummaged, the Mac app empties it (Finder), and it sparkles
+  if (her.doing === "empty_trash" && !me.emptied && now - me.doingSince > 3400) {
+    me.emptied = true;
+    const app = window.webkit?.messageHandlers?.octavia;
+    if (app) app.postMessage({ emptyTrash: true });
+    else console.info("Not in the Mac app: the Trash isn't emptied.");
+    if (me.icon) sparkle(me.icon);
+    dock.trash = 0;
+  }
 
   // where to go: where she was told, else (not talking, not staying put, not busy) something now and then
   if (me.command === "crossing" && now - me.crossedAt > 5000) window.octavia.enter(me.leaving);  // the app didn't move her
@@ -365,12 +428,19 @@ window.octavia = {
   get me() { return me; },
   // the Mac app: the Dock's icons on her screen ({here, icons: [{name, x, w, y}]}: x across from the left, y up
   // from the bottom, in points), or {here: false} when the Dock is on another screen
-  setDock(info) { dock = info || { here: false, icons: [], trash: 0 }; },
+  setDock(info) {
+    dock = info || { here: false, icons: [], trash: 0 };
+    fetch("/hub/api/avatar/dock", { method: "POST", headers: { "Content-Type": "application/json" },  // for Talk
+      body: JSON.stringify({ here: !!dock.here, trash: dock.trash ?? -1,
+                             icons: (dock.icons || []).map((i) => i.name).filter((n) => n && !/^icon$/i.test(n)) }) })
+      .catch(() => {});
+  },
   // for checking: do one of the things she does on her own, now (a Dock one walks to it first)
   doSomething(name) {
     const now = performance.now();
     if (her.doing) finish(now, { fast: true });
-    if (DOCK_ONES.has(name)) {
+    if (!moves.has(name)) return "no such move";
+    if (moves.get(name).needs) {
       if (!(dock.here && dock.icons.length)) return "no Dock here";
       toTheDock(name);
       return `walking to ${me.pending.icon.name}`;
@@ -388,6 +458,7 @@ window.octavia = {
     if (her) her.walkWeight = 1;  // already walking as she comes in
   },
   go,
+  doMove,
   setLively(value) {
     if (!(value in NEXT_WALK)) return;
     lively = value;

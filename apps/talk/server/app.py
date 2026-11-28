@@ -27,7 +27,7 @@ from fastapi.responses import Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import brain, devices, ears, phrase_examples, settings, thinker, turns, voice
+from . import actions, brain, devices, ears, phrase_examples, settings, thinker, turns, voice
 from .listener import LISTENER, _wav, _words, match
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -144,20 +144,43 @@ def turn(req: TurnRequest):
     return StreamingResponse(lines(), media_type="application/x-ndjson")
 
 
+class MoveRequest(BaseModel):
+    what: str
+    change: str = ""
+
+
+@app.post("/api/move")
+def try_move(req: MoveRequest) -> dict:
+    """Her move tool, without talking (for trying it): {message}."""
+    return {"message": actions.run("move", {"what": req.what, "change": req.change})}
+
+
+@app.get("/api/move/last")
+def last_move() -> dict:
+    """The last move the model wrote, as it wrote it, and what was wrong with it, if anything."""
+    return dict(actions.LAST_TRY)
+
+
 @app.get("/api/assistant")
 def assistant() -> dict:
     """The AI Assistant page: her name (and the phrases that follow it), personality, voice and thinking model."""
     s, raw = settings.get(), settings.raw()
     return {"name": s["name"], "wake_phrase": s["wake_phrase"], "end_phrase": s["end_phrase"],
             "persona": s["persona"], "voice": s["voice"], "voices": voice.voices(), "think_model": s["think_model"],
-            "always_listening": s["always_listening"], "default_persona": _default_persona(raw)}
+            "always_listening": s["always_listening"], **_personalities(raw, s)}
 
 
-def _default_persona(raw: dict) -> str:
+def _personalities(raw: dict, s: dict) -> dict:
+    """The ready-made personalities (their text with her name in it), and which one she has now ("" = her own)."""
     import json as _json
 
     shared = _json.loads((settings.ROOT / "server" / "settings.json").read_text())
-    return shared["persona"].replace("{name}", raw.get("name") or "Octavia")
+    name = raw.get("name") or "Octavia"
+    found = [{"id": p["id"], "name": p["name"], "about": p.get("about", ""),
+              "text": (p.get("text") or shared["persona"]).replace("{name}", name)}
+             for p in shared.get("personalities", [])]
+    now = " ".join(s["persona"].split())
+    return {"personalities": found, "personality": next((p["id"] for p in found if " ".join(p["text"].split()) == now), "")}
 
 
 class AssistantRequest(BaseModel):

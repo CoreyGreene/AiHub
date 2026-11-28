@@ -36,6 +36,10 @@
         <button id="viewer-slow" type="button" class="button" aria-pressed="false">Slow</button>
         <button id="mark-mouth" type="button" class="button" aria-pressed="false">Mark her mouth</button>
       </div>
+      <div id="move-tools" class="row buttons" hidden>
+        <button id="move-off" type="button" class="button">Turn off</button>
+        <button id="move-remove" type="button" class="button">Remove</button>
+      </div>
     </section>
     <section class="card">
       <div id="anims" class="anims"></div>
@@ -56,12 +60,14 @@
     </section>
 
     <section class="card">
-      <label class="label" for="persona">Personality</label>
-      <p class="muted small">What she's told about who she is and how she talks, before every conversation.</p>
+      <label class="label" for="personality">Personality</label>
+      <select id="personality" class="field"></select>
+      <p id="personality-about" class="muted small"></p>
+      <label class="label" for="persona">What she's told</label>
+      <p class="muted small">Before every conversation: who she is and how she talks. Change it to make her your own.</p>
       <textarea id="persona" class="field area" rows="7"></textarea>
       <div class="row buttons">
         <button id="save-persona" type="button" class="button">Save</button>
-        <button id="reset-persona" type="button" class="button">Back to the original</button>
       </div>
     </section>
 

@@ -4,8 +4,8 @@
 //
 // Every frame, update() builds her pose from her rest pose up:
 //   1. the animation playing (walking, or one picked in the viewer), by its weight
-//   2. standing, by however much no animation plays: her rest pose holds the arms out, so they're lowered here,
-//      bone by bone, with a little breathing
+//   2. standing, by however much no animation plays (her rest pose holds the arms out, so they're lowered), or
+//      what she's doing on her own (activities.js: sitting, reading...), as much as she is
 //   3. talking: her head and upper body move with her voice
 //   4. her mouth (mouth.js), opening with her voice
 
@@ -40,12 +40,39 @@ export function aimDelta(model, bone, child, dir) {
   return bone.quaternion.clone().invert().multiply(local);
 }
 
-const euler = new THREE.Euler(), extra = new THREE.Quaternion(), I = new THREE.Quaternion();
+const euler = new THREE.Euler(), extra = new THREE.Quaternion();
+
+/** Something around her for shiny parts to reflect (metal with nothing to reflect is black): a soft sky above, a
+ *  darker floor below, one bright window. For a scene's `environment`; both her pages use it, so she looks the same. */
+export function surroundings(renderer) {
+  const c = document.createElement("canvas");
+  c.width = 256;
+  c.height = 128;
+  const g = c.getContext("2d");
+  const sky = g.createLinearGradient(0, 0, 0, 128);
+  sky.addColorStop(0, "#f4f6fa");
+  sky.addColorStop(0.45, "#b9c0cc");
+  sky.addColorStop(0.55, "#6f7582");
+  sky.addColorStop(1, "#33363d");
+  g.fillStyle = sky;
+  g.fillRect(0, 0, 256, 128);
+  g.fillStyle = "#ffffff";
+  g.fillRect(150, 18, 44, 34);  // the window: up and to one side of her front
+  const picture = new THREE.CanvasTexture(c);
+  picture.mapping = THREE.EquirectangularReflectionMapping;
+  picture.colorSpace = THREE.SRGBColorSpace;
+  const maker = new THREE.PMREMGenerator(renderer);
+  const around = maker.fromEquirectangular(picture).texture;
+  maker.dispose();
+  picture.dispose();
+  return around;
+}
 
 export class Character {
   /** Load her: info is the hub's /hub/api/avatar (her model, and where her mouth is). */
   static async load(info) {
-    const gltf = await new GLTFLoader().loadAsync(info.model);
+    // her file's version in the address: a changed model is fetched afresh, never an older copy the browser kept
+    const gltf = await new GLTFLoader().loadAsync(info.version ? `${info.model}?v=${encodeURIComponent(info.version)}` : info.model);
     return new Character(gltf, info);
   }
 
@@ -59,22 +86,10 @@ export class Character {
     this.root = new THREE.Group();
     this.root.add(this.model);
 
-    // standing: arms down by her sides, elbows a little bent (worked out once, from her rest pose)
     this.bones = {};
     for (const n of BONES) this.bones[n] = findBone(this.model, n);
     this.rest = {};
     for (const [n, b] of Object.entries(this.bones)) if (b) this.rest[n] = b.quaternion.clone();
-    this.stand = {};
-    for (const side of ["Left", "Right"]) {
-      const arm = this.bones[side + "Arm"], fore = this.bones[side + "ForeArm"], hand = this.bones[side + "Hand"];
-      if (!arm || !fore || !hand) continue;
-      const out = side === "Left" ? 1 : -1;  // her left is +x, facing you
-      this.stand[side + "Arm"] = aimDelta(this.model, arm, fore, new THREE.Vector3(0.18 * out, -1, 0.04));
-      arm.quaternion.multiply(this.stand[side + "Arm"]);
-      this.stand[side + "ForeArm"] = aimDelta(this.model, fore, hand, new THREE.Vector3(0.08 * out, -1, 0.3));
-      arm.quaternion.copy(this.rest[side + "Arm"]);
-    }
-    this.model.updateMatrixWorld(true);
 
     // animations: the model's own, and any added later (addClips)
     this.mixer = new THREE.AnimationMixer(this.model);
@@ -89,12 +104,15 @@ export class Character {
     this.walkWeight = 0;
     this.voice = 0;
     this.mouth = Mouth.find(this, info.mouth);
-    this.activities = new Activities(this);
+    this.activities = new Activities(this, info.moves || []);  // standing, and what she does on her own
+    for (const n of Object.keys(this.activities.bones)) this.rest[n] ??= this.activities.restQ[n];  // fingers, toes
+    Object.assign(this.bones, this.activities.bones);
     this.activity = null;  // {name, weight, target, started}: something she's doing (sitting, reading...)
     this.lift = 0;         // how far she's lowered (sitting), metres: each page moves her root by it
+    this.now = 0;          // the time at the last update
   }
 
-  /** Start doing something (Activities.NAMES), or null to stop. fast: stop at once (you spoke to her). */
+  /** Start doing something (a move's name: activities.list()), or null to stop. fast: stop at once (you spoke to her). */
   doActivity(name, { fast = false } = {}) {
     if (this.activity && this.activity.name !== name) {
       this.activity.target = 0;
@@ -107,6 +125,9 @@ export class Character {
 
   /** What she's doing (its name), or null. */
   get doing() { return this.activity?.target ? this.activity.name : null; }
+
+  /** How long she's been doing it, seconds. */
+  get since() { return this.activity?.started != null ? this.now - this.activity.started : 0; }
 
   /** Her mouth was marked again (the viewer): make it afresh there. */
   setMouth(spot) {
@@ -187,14 +208,9 @@ export class Character {
     }
     if (this.leaving && this.leaving.weight < 0.01) this.leaving = null;
     if (this.activity && !this.activity.target && this.activity.weight < 0.01) this.activity = null;
-    const doing = Math.min(1, (this.activity?.weight || 0) + (this.leaving?.weight || 0));
-    for (const [name, delta] of Object.entries(this.stand)) {
-      this.bones[name].quaternion.multiply(I.clone().slerp(delta, still * (1 - doing)));
-    }
-    this.lift = 0;
-    for (const a of [this.leaving, this.activity]) {
-      if (a) this.lift += this.activities.apply(a.name, still * a.weight, t - a.started, t);
-    }
+    this.now = t;
+    this.lift = this.activities.pose([...new Set([this.leaving, this.activity])].filter(Boolean)
+      .map((a) => ({ name: a.name, weight: a.weight * a.weight * (3 - 2 * a.weight), since: t - a.started })), still, t);
 
     // 3. talking: head and upper body with her voice
     this.voice = fade(this.voice, how.voice || 0, 18);
@@ -218,7 +234,8 @@ export class Character {
   headPosition() {
     this.model.updateMatrixWorld(true);
     const p = new THREE.Vector3();
-    this.bones.Head?.getWorldPosition(p);
+    if (!this.bones.Head) return p.set(0, this.height * 0.7, 0);  // a model without bones: about where a head is
+    this.bones.Head.getWorldPosition(p);
     return this.root.worldToLocal(p);
   }
 }

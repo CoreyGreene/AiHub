@@ -2,6 +2,7 @@
 and say how the queues are going. Each is a tool the model may call; the answer is a short line it can say."""
 
 import json
+import re
 import threading
 import time
 
@@ -241,6 +242,144 @@ def go_to(place: str) -> str:
     return _hub("POST", "/hub/api/avatar/go", {"place": place}, timeout=10)["message"]
 
 
+def _words(text: str) -> list[str]:
+    return [w for w in "".join(c.lower() if c.isalnum() else " " for c in text or "").split() if w not in ("a", "the", "some", "me", "at", "do")]
+
+
+def _write_move(messages: list[dict]) -> str:
+    """The model (Code AI's, no tools) writes: its whole answer."""
+    _running("code")
+    body = {"messages": messages, "model": settings.get()["think_model"], "thinking": "off"}
+    out = []
+    with httpx.stream("POST", settings.hub_url() + "/code/api/chat", json=body, timeout=httpx.Timeout(600)) as r:
+        if r.status_code >= 400:
+            raise RuntimeError(f"the model didn't answer ({r.status_code})")
+        for line in r.iter_lines():
+            if line.strip():
+                piece = json.loads(line)
+                if "error" in piece:
+                    raise RuntimeError(piece["error"])
+                out.append(piece.get("answer") or "")
+    return "".join(out)
+
+
+def _json_in(text: str):
+    """The JSON object in a model's answer (it may wrap it in ```json fences or a sentence)."""
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end <= start:
+        raise ValueError("There's no JSON object in the answer.")
+    return json.loads(text[start:end + 1])
+
+
+def _find_move(what: str, moves: list[dict]) -> dict | None:
+    """One of her moves by the user's words: its name or title, or the one their words best overlap."""
+    want = _words(what)
+    if not want:
+        return None
+    for m in moves:
+        if want == _words(m["name"].replace("_", " ")) or want == _words(m["title"]):
+            return m
+    scored = [(len(set(want) & set(_words(m["name"].replace("_", " ")) + _words(m["title"]))), m) for m in moves]
+    best = max(scored, key=lambda x: x[0], default=(0, None))
+    return best[1] if best[0] else None
+
+
+def moves_list(what: str = "", do: str = "list") -> str:
+    """Her moves: list them, or turn one off (she won't do it on her own), back on, or remove a learned one."""
+    known = _hub("GET", "/hub/api/avatar/moves", timeout=10)["moves"]
+    if do == "list" or not what:
+        on = [m["title"] for m in known if not m["off"]]
+        off = [m["title"] for m in known if m["off"]]
+        return "Moves I do: " + ", ".join(on) + "." + (" Turned off: " + ", ".join(off) + "." if off else "")
+    said = []
+    for part in [p for p in re.split(r",|\band\b|&", what) if p.strip()]:  # several at once: "the wave and the stretch"
+        m = _find_move(part, known)
+        if m is None:
+            said.append(f"I don't have a move called {part.strip()}.")
+        elif do == "remove":
+            try:
+                said.append(_hub("DELETE", f"/hub/api/avatar/moves/{m['name']}", timeout=10)["message"])
+            except RuntimeError as err:
+                said.append(str(err))
+        else:
+            said.append(_hub("POST", f"/hub/api/avatar/moves/{m['name']}/off", {"off": do == "off"}, timeout=10)["message"])
+    if any(x.startswith("I don't have") for x in said):
+        said.append("My moves: " + ", ".join(x["title"] for x in known) + ".")
+    return " ".join(said)
+
+
+def polish_icon(icon: str = "") -> str:
+    """Walk over to a Dock icon (by name, or any) and polish it."""
+    d = _hub("GET", "/hub/api/avatar/dock", timeout=10)
+    if not d["here"]:
+        return "The Dock isn't on the screen I'm on. Send me to the other monitor first."
+    names = [n for n in d["icons"] if n.lower() not in ("trash", "bin")]
+    if icon and names and not any(icon.lower() in n.lower() or n.lower() in icon.lower() for n in names):
+        return f"There's no {icon} icon in the Dock. The icons: " + ", ".join(names) + "."
+    said = _hub("POST", "/hub/api/avatar/play", {"name": "shine", "target": icon, "wait": True}, timeout=100)["message"]
+    if said.startswith("Finished"):
+        return f"Done: polished the {icon or 'an'} icon, and it sparkled."
+    return said
+
+
+def empty_trash(confirm: bool = False) -> str:
+    """Walk to the Trash, rummage, and empty it (Finder): for good, so only once the user has said yes."""
+    d = _hub("GET", "/hub/api/avatar/dock", timeout=10)
+    if not d["here"]:
+        return "The Dock isn't on the screen I'm on. Send me to the other monitor first."
+    if d["trash"] == 0:
+        return "The Trash is already empty."
+    count = f"{d['trash']} thing{'s' if d['trash'] != 1 else ''}" if d["trash"] > 0 else "everything"
+    if not confirm:
+        return (f"Not emptied yet. The Trash has {count} in it, and emptying deletes it for good. Ask the user if "
+                "they're sure; only if they say yes, call empty_trash again with confirm true.")
+    said = _hub("POST", "/hub/api/avatar/play", {"name": "empty_trash", "wait": True}, timeout=100)["message"]
+    if said.startswith("Finished"):
+        return f"Done: the Trash is emptied ({count} gone for good)."
+    return said
+
+
+LAST_TRY: dict = {}  # the last move written, as the model wrote it (for checking what went wrong)
+
+
+def move(what: str, change: str = "") -> str:
+    """Do a move with her character on the desktop: one she knows, or a new one she works out (Code AI's model writes
+    it, the hub checks and keeps it). change: how to change the move asked for (it's rewritten from the one she has)."""
+    known = _hub("GET", "/hub/api/avatar/moves", timeout=10)
+    want = _words(what)
+    if not want:
+        return "Which move?"
+    match = next((m for m in known["moves"] if want == _words(m["name"].replace("_", " ")) or want == _words(m["title"])), None)
+    if match and not change:
+        return _hub("POST", "/hub/api/avatar/play", {"name": match["name"], "wait": True}, timeout=100)["message"]
+    system = known["guide"] + "\n\nAnswer with only the JSON object for the move: no other words."
+    if match and change and not match["built_in"]:
+        had = _hub("GET", f"/hub/api/avatar/moves/{match['name']}", timeout=10)
+        ask = (f"Here is the move {match['name']}:\n{json.dumps(had)}\n\nChange it: {change}\n"
+               f"Keep its name, {match['name']}. Write the whole move again, changed.")
+    else:
+        name = "_".join(want)[:40] + ("_2" if match else "")
+        ask = f"Write a move for: {what}." + (f" Make it: {change}." if change else "") + f" Name it {name}."
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": ask}]
+    error = ""
+    for attempt in range(2):  # once more if it doesn't come out right, told what was wrong
+        text = _write_move(messages)
+        LAST_TRY.update(what=what, change=change, text=text, attempt=attempt + 1)
+        try:
+            learned = _hub("POST", "/hub/api/avatar/moves", {"move": _json_in(text), "play": False}, timeout=10)["move"]
+            try:
+                said = _hub("POST", "/hub/api/avatar/play", {"name": learned["name"], "wait": True}, timeout=100)["message"]
+            except RuntimeError as err:  # learned, but not on the desktop
+                return f"Learned it: {learned['title']}. {err}"
+            return f"Learned it. {said}"
+        except (ValueError, RuntimeError) as err:
+            error = str(err)
+            LAST_TRY["error"] = error
+            messages += [{"role": "assistant", "content": text},
+                         {"role": "user", "content": f"That didn't work: {error}\nWrite it again, fixed: only the JSON."}]
+    return f"I couldn't work that move out ({error})."
+
+
 def _def(name, about, props=None, required=None):
     return {"type": "function", "function": {"name": name, "description": about, "parameters": {
         "type": "object", "properties": props or {}, "required": required or []}}}
@@ -280,11 +419,30 @@ DEFINITIONS = [
          "other screen, e.g. \"go play on the other monitor\"). Use it whenever they ask you to go, walk or move "
          "somewhere on the screen.",
          {"place": {"type": "string", "enum": ["left", "right", "middle", "other_monitor"]}}, ["place"]),
+    _def("move", "Do a body movement with your 3D character on the user's screen: wave, jump, dance, bow, sit down, "
+         "stretch, jumping jacks, anything they ask you to do with your body. Ones you've never done you work out on "
+         "the spot (it takes a little while, so say a few words first, like \"Let me try.\"). what: the move, in a "
+         "few words (\"wave\", \"jumping jacks\"). change: only when they want a move you just did done differently "
+         "(\"wave with your other hand\", \"faster\", \"arms higher\"): what to change, in their words.",
+         {"what": {"type": "string"}, "change": {"type": "string"}}, ["what"]),
+    _def("polish_icon", "Walk over to an icon in the Mac's Dock and polish it (your 3D character on the screen). "
+         "icon: the app's name as the user said it (\"Safari\", \"Mail\"); empty for any one.",
+         {"icon": {"type": "string"}}),
+    _def("empty_trash", "Walk over to the Trash in the Mac's Dock, rummage through it, and empty it. Emptying deletes "
+         "everything in it for good, so call it first without confirm: it says what's in it. Ask the user, and only "
+         "when they say yes call it again with confirm true. Never set confirm unless they just said yes.",
+         {"confirm": {"type": "boolean"}}),
+    _def("moves_list", "Your 3D character's moves: list them, or change which you do. do: list (which moves you "
+         "have), off (the user doesn't want you doing it: \"stop doing the stretch\", \"don't do that again\"), on "
+         "(do it again), remove (delete a move you learned, for good; your own ones can only be turned off). what: "
+         "the move or moves, in the user's words (several: \"wave, stretch\").",
+         {"what": {"type": "string"}, "do": {"type": "string", "enum": ["list", "off", "on", "remove"]}}, ["do"]),
 ]
 _RUN = {"whats_running": whats_running, "start_tool": start_tool, "stop_tool": stop_tool,
         "make_picture": make_picture, "make_video": make_video, "how_are_jobs": how_are_jobs,
         "add_note": add_note, "read_notes": read_notes, "list_notes": list_notes,
-        "lights_status": lights_status, "set_lights": set_lights, "go_to": go_to}
+        "lights_status": lights_status, "set_lights": set_lights, "go_to": go_to, "move": move, "moves_list": moves_list,
+        "polish_icon": polish_icon, "empty_trash": empty_trash}
 
 
 def run(name: str, arguments) -> str:

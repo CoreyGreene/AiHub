@@ -142,6 +142,116 @@ async def avatar_go(req: GoRequest):
         raise HTTPException(409, str(err)) from err
 
 
+@app.get("/hub/api/avatar/moves")
+def avatar_moves():
+    """Her moves (built in, and added), and how a new one is written (for Talk, when it has a model write one)."""
+    return {"moves": avatar.known_moves(), "guide": avatar.guide()}
+
+
+@app.get("/hub/api/avatar/moves/{name}")
+def avatar_move(name: str):
+    """One added move, as saved (to change it)."""
+    found = avatar.saved_move(name)
+    if found is None:
+        raise HTTPException(404, f"There's no added move called {name}.")
+    return found
+
+
+class MoveRequest(BaseModel):
+    move: dict
+    play: bool = True  # play it on the desktop now (Talk plays it itself, waiting until it's done)
+
+
+@app.post("/hub/api/avatar/moves")
+async def avatar_add_move(req: MoveRequest):
+    """A new move (or a better one by the same name): checked, kept, and played on the desktop now. 400 says what's
+    wrong with it, in plain words, so its writer can try again."""
+    try:
+        move = avatar.check_move(req.move)
+    except ValueError as err:
+        raise HTTPException(400, str(err)) from err
+    try:
+        move = avatar.save_move(move)
+    except ValueError as err:
+        raise HTTPException(409, str(err)) from err
+    if not req.play:
+        return {"move": move, "message": f"Learned it: {move['title']}."}
+    try:
+        avatar.play(move["name"], move)
+        said = f"Learned it, and doing it now: {move['title']}."
+    except ValueError as err:  # not on the desktop: kept for later
+        said = f"Learned it: {move['title']}. {err}"
+    return {"move": move, "message": said}
+
+
+class OffRequest(BaseModel):
+    off: bool
+
+
+@app.post("/hub/api/avatar/moves/{name}/off")
+async def avatar_move_off(name: str, req: OffRequest):
+    """Turn one of her moves off (she never does it on her own) or back on: kept in her folder's moves.json."""
+    try:
+        return {"message": avatar.set_off(name, req.off), "moves": avatar.known_moves()}
+    except ValueError as err:
+        raise HTTPException(404, str(err)) from err
+
+
+@app.delete("/hub/api/avatar/moves/{name}")
+async def avatar_move_remove(name: str):
+    """Delete an added move (her own ones can only be turned off)."""
+    try:
+        return {"message": avatar.remove_move(name), "moves": avatar.known_moves()}
+    except ValueError as err:
+        raise HTTPException(409, str(err)) from err
+
+
+class PlayedRequest(BaseModel):
+    id: str
+    done: bool
+
+
+@app.post("/hub/api/avatar/played")
+async def avatar_played(req: PlayedRequest):
+    """Her window: a move asked for has ended (done: finished, not stopped early)."""
+    avatar.played(req.id, req.done)
+    return {"ok": True}
+
+
+class DockRequest(BaseModel):
+    here: bool = False
+    trash: int = -1
+    icons: list[str] = []
+
+
+@app.get("/hub/api/avatar/dock")
+def avatar_dock_info():
+    """The Dock on her screen, as her window last said: {here, trash (things in it, -1 unknown), icons (names)}."""
+    return avatar.dock()
+
+
+@app.post("/hub/api/avatar/dock")
+async def avatar_dock(req: DockRequest):
+    return avatar.dock(req.model_dump())
+
+
+class PlayRequest(BaseModel):
+    name: str
+    target: str = ""    # a Dock icon, for a move at the Dock
+    wait: bool = False  # answer only once she has finished it (walking there and all), up to 90 seconds
+
+
+@app.post("/hub/api/avatar/play")
+async def avatar_play(req: PlayRequest):
+    """Have her do one of her moves on the desktop now."""
+    try:
+        if req.wait:
+            return {"message": await avatar.play_and_wait(req.name, target=req.target)}
+        return {"message": avatar.play(req.name, target=req.target)}
+    except ValueError as err:
+        raise HTTPException(409, str(err)) from err
+
+
 class ScreensRequest(BaseModel):
     count: int
 

@@ -98,11 +98,22 @@ final class OctaviaWindow: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         }
     }
 
-    /// Things in the Trash, from Finder (the Trash folder itself is closed to apps); 0 if Finder won't say.
+    /// Things in the Trash, from Finder (the Trash folder itself is closed to apps); -1 if Finder won't say.
     private static func trashCount() -> Int {
         var error: NSDictionary?
         let result = NSAppleScript(source: "tell application \"Finder\" to count items of trash")?.executeAndReturnError(&error)
-        return error == nil ? Int(result?.int32Value ?? 0) : 0
+        return error == nil ? Int(result?.int32Value ?? 0) : -1
+    }
+
+    /// Empty the Trash, through Finder (as its Empty Trash does): she asks once she has rummaged in it, and only when
+    /// you asked her to (Talk's empty_trash, which asks you first).
+    private func emptyTrash() {
+        DispatchQueue.global().async { [weak self] in
+            var error: NSDictionary?
+            NSAppleScript(source: "tell application \"Finder\" to empty trash")?.executeAndReturnError(&error)
+            if let error { NSLog("Emptying the Trash didn't work: \(error)") }
+            DispatchQueue.main.async { self?.tellDock() }
+        }
     }
 
     /// The Dock's icons, read through Accessibility: [{name, x, w, y}] in her screen's points (x from its left,
@@ -170,13 +181,17 @@ final class OctaviaWindow: NSObject, WKNavigationDelegate, WKScriptMessageHandle
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { tellScreens() }
 
-    // her page: {hello} when it starts (its live feeds can keep it from ever "finishing" loading), or {move: side}
-    // when she has walked off that edge on her way to the other monitor
+    // her page: {hello} when it starts (its live feeds can keep it from ever "finishing" loading), {move: side}
+    // when she has walked off that edge on her way to the other monitor, or {emptyTrash} when she empties it
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let body = message.body as? [String: Any] else { return }
         if body["hello"] != nil {
             tellScreens()
             tellDock()
+            return
+        }
+        if body["emptyTrash"] != nil {
+            emptyTrash()
             return
         }
         guard let side = body["move"] as? String, let next = neighbour(side) else { return }

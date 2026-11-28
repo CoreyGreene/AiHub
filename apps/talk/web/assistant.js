@@ -28,6 +28,11 @@ function showMe(data) {
   $("name").value = me.name;
   $("phrases").textContent = `Say "${me.wake_phrase}" to start talking, and "${me.end_phrase}" to end.`;
   $("persona").value = me.persona;
+  const own = me.personality ? [] : [new Option("Your own", "")];
+  $("personality").replaceChildren(...me.personalities.map((p) => new Option(p.name, p.id)), ...own);
+  $("personality").value = me.personality;
+  $("personality-about").textContent = me.personalities.find((p) => p.id === me.personality)?.about
+    || "Written for her here. Pick one above to start from a ready-made one.";
   $("voice").replaceChildren(...me.voices.map((v) => new Option(v.name, v.id)));
   $("voice").value = me.voice;
   $("voice-about").textContent = me.voices.find((v) => v.id === me.voice)?.about || "";
@@ -45,9 +50,9 @@ async function save(body, done) {
 $("save-name").addEventListener("click", () => save({ name: $("name").value }, "Saved. That's her name now."));
 $("name").addEventListener("keydown", (e) => e.key === "Enter" && $("save-name").click());
 $("save-persona").addEventListener("click", () => save({ persona: $("persona").value }, "Saved."));
-$("reset-persona").addEventListener("click", () => {
-  $("persona").value = me.default_persona;
-  save({ persona: me.default_persona }, "Back to the original.");
+$("personality").addEventListener("change", () => {
+  const p = me.personalities.find((x) => x.id === $("personality").value);
+  if (p) save({ persona: p.text }, `Saved. She's ${p.name.toLowerCase()} now.`);
 });
 $("voice").addEventListener("change", () => save({ voice: $("voice").value }, "Saved."));
 
