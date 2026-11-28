@@ -4,6 +4,8 @@ import { startStatus } from "./status.js";
 import { loadModels, showAsk } from "./ask.js";
 import { loadHistory } from "./history.js";
 import { showBulk } from "./bulk.js";
+import { showTasks } from "./tasks.js";
+import "./research.js";
 import { showPipelines } from "./pipelines.js";
 import { loadSettings } from "./settings.js";
 
@@ -12,6 +14,7 @@ import { loadSettings } from "./settings.js";
 // #ask/advanced/<conversation> are the same in Ask's Advanced sub-tab. #bulk/<run> opens one bulk run; #pipelines/<run> one pipeline run.
 const onShow = {
   ask: (parts) => showAsk(parts),
+  tasks: () => showTasks(),
   bulk: (parts) => showBulk(parts),
   pipelines: (parts) => showPipelines(parts),
   history: loadHistory,

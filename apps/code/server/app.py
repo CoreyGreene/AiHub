@@ -5,6 +5,7 @@ queue, stop, and read past conversations.
 """
 
 import json
+import subprocess
 import threading
 import time
 import traceback
@@ -15,7 +16,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import bulk, checks, history, jobs, memory, models, pipelines, saved, settings, tools
+from . import asking, bulk, checks, history, jobs, memory, models, pipelines, saved, settings, tasks, tools, worktrees
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 # Changes on every server start: the page asks for app.css and main.js with it attached, so a restart always gets
@@ -62,50 +63,113 @@ class AskRequest(BaseModel):
     folder: str = ""        # its work folder: the tools see only this one (inside the allowed ones); "" = all of them
     can_run: bool = True    # may it run commands (with a work folder only, in a sandbox: checks.py)
     editor_path: str = ""   # the text file currently open in the Ask page
+    limit_minutes: float = 20  # still going after this long: it stops, plans, and does the steps (jobs.py)
+    research_model: str = ""  # Split research and work (Advanced): this model writes the stories, `model` does them
+    one_conversation: bool = False  # ...the working model in one conversation through all of them
+    research_thinking: str = ""  # ...the research model's own thinking level ("" = Thinking's)
+    plan_minutes: float = 0   # Planning time (Advanced): minutes to write the plan; 0 = the time limit
+    build_check: bool = True  # Build and test to check its work (Advanced): off, it doesn't build or run tests
+    plan_first: bool = False  # Plan first (Advanced): a short plan, then each step fresh (jobs.py)
+    worktree_name: str = ""  # its name (~/Desktop/<folder>-<name>); "" = made from the prompt
+    worktree: bool = False  # work in a new worktree of the folder's repo, made now on the Desktop (worktrees.py)
 
 
 @app.post("/api/ask")
 async def ask(req: AskRequest) -> dict:
-    """Ask a question, in a new conversation or to carry one on. Answers {job, conversation} at once; follow the
-    answer with GET /api/jobs/{job}."""
-    prompt = req.prompt.strip()
-    if not prompt:
-        raise HTTPException(400, "Type a question first.")
-    model_id = req.model or (settings.models() or [{}])[0].get("id")
-    if not model_id or settings.model(model_id) is None:
-        raise HTTPException(400, "That model isn't on this computer.")
-    if req.conversation:
-        if history.get(req.conversation) is None:
-            raise HTTPException(404, "That conversation is gone.")
-        if jobs.for_conversation(req.conversation):
-            raise HTTPException(409, "It's still answering the last question in this conversation.")
-        conv_id = req.conversation
-    source = "claude" if req.source == "claude" else "you"
-    work = ""
-    if req.folder:
-        found = tools.inside_allowed(req.folder)
-        if found is None:
-            raise HTTPException(400, "That work folder isn't inside your allowed folders. Pick it again.")
-        if ".git" in found.parts:
-            raise HTTPException(400, "A .git folder can't be a work folder.")
-        work = str(found)
-    editor_path = ""
-    if req.editor_path:
-        try:
-            with tools.scoped([work] if work else None):
-                editor_path = tools.editor_file(req.editor_path)["path"]
-        except (tools.ToolError, OSError) as err:
-            raise HTTPException(400, str(err)) from err
-    if not req.conversation:
-        conv_id = history.create(prompt, model_id)["id"]
-    history.add(conv_id, {"role": "user", "content": prompt, "from": source, "can_edit": req.can_edit,
-                          "folder": work, "can_run": bool(work and req.can_run), "time": time.time()})
+    """Ask a question, in a new conversation or to carry one on. Answers {job, conversation, worktree} at once;
+    follow the answer with GET /api/jobs/{job}."""
     try:
-        job_id = jobs.submit(conv_id, model_id, prompt, source, req.thinking, req.can_edit, work_folder=work,
-                             can_run=req.can_run, editor_path=editor_path)
-    except jobs.QueueFull as err:
-        raise HTTPException(429, str(err))
-    return {"job": job_id, "conversation": conv_id}
+        return asking.start(req.prompt, req.model, req.thinking, req.can_edit, req.folder, req.can_run,
+                            req.limit_minutes, req.worktree, req.conversation, req.source, req.editor_path,
+                            req.worktree_name, req.plan_first, req.build_check, req.plan_minutes,
+                            req.research_model, req.one_conversation, req.research_thinking)
+    except asking.AskError as err:
+        raise HTTPException(err.status, str(err)) from err
+
+
+# ---------- the Task queue tab (tasks.py) ----------
+
+def _tasks(fn, *args):
+    try:
+        return fn(*args)
+    except (tasks.TaskError, ValueError, TypeError) as err:
+        raise HTTPException(400, str(err)) from err
+
+
+@app.get("/api/tasks")
+async def task_list() -> dict:
+    """Every task in order, whether it's working through them, and a running task's status and plan."""
+    return tasks.listing()
+
+
+@app.post("/api/tasks")
+async def task_add(body: dict) -> dict:
+    """Add a task: {prompt, model, thinking, limit_minutes, folder, worktree, can_edit, can_run}."""
+    return _tasks(tasks.add, body)
+
+
+@app.put("/api/tasks/{task_id}")
+async def task_edit(task_id: str, body: dict) -> dict:
+    return _tasks(tasks.edit, task_id, body)
+
+
+@app.delete("/api/tasks/{task_id}")
+async def task_remove(task_id: str) -> dict:
+    _tasks(tasks.remove, task_id)
+    return {"ok": True}
+
+
+@app.post("/api/tasks/{task_id}/move")
+async def task_move(task_id: str, body: dict) -> dict:
+    _tasks(tasks.move, task_id, -1 if body.get("step", 1) < 0 else 1)
+    return tasks.listing()
+
+
+@app.post("/api/tasks/{task_id}/again")
+async def task_again(task_id: str) -> dict:
+    return _tasks(tasks.again, task_id)
+
+
+@app.post("/api/tasks-go")
+async def task_go() -> dict:
+    """Work through the tasks still to do, one after another."""
+    return _tasks(tasks.go)
+
+
+@app.post("/api/tasks-stop")
+async def task_stop() -> dict:
+    """Stop the task being worked on, and don't start the next."""
+    return tasks.stop()
+
+
+@app.get("/api/research-prompt")
+async def get_research_prompt() -> dict:
+    """Split research and work: the prompt the research model gets ({question}, {most}, {testing} filled in), and
+    the default."""
+    return {"prompt": jobs.research_prompt(), "default": jobs.STORIES_PROMPT,
+            "custom": jobs.research_prompt() != jobs.STORIES_PROMPT}
+
+
+@app.put("/api/research-prompt")
+async def put_research_prompt(body: dict) -> dict:
+    """Save the research prompt (an empty one: back to the default)."""
+    text = str(body.get("prompt") or "")
+    if len(text) > 20000:
+        raise HTTPException(400, "That's too long for a prompt (20,000 characters at most).")
+    jobs.save_research_prompt(text)
+    return await get_research_prompt()
+
+
+@app.get("/api/worktree")
+async def worktree_plan(folder: str, name: str = "", prompt: str = "") -> dict:
+    """The worktree a question would get from this work folder (the Ask tab's switch): {path, branch, from}."""
+    found = tools.inside_allowed(folder)
+    if found is None:
+        raise HTTPException(400, "That folder isn't inside your allowed folders.")
+    try:
+        return worktrees.plan(str(found), name, prompt)
+    except worktrees.WorktreeError as err:
+        raise HTTPException(400, str(err)) from err
 
 
 @app.get("/api/jobs/{job_id}")

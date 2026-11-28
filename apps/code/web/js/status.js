@@ -1,7 +1,10 @@
 // The line at the top: the GPU's memory (whole Mac / taken by the model), which model is loaded, and the queue.
 // Refreshed every few seconds while the page is on screen. Others can ask for the latest with lastStatus().
 
+import { setClock } from "./clock.js";
+
 const box = document.getElementById("status");
+const bar = document.getElementById("working-now");
 const REFRESH_MS = 3000;
 let latest = null;
 const listeners = [];
@@ -43,9 +46,41 @@ async function refresh() {
       box.querySelector(".gpu-text").textContent = `${gb(m.used_gb)} of ${gb(m.total_gb)} used · model ${gb(m.mine_gb)}`;
     }
     listeners.forEach((fn) => fn(latest));
+    showWorking(queue.working + queue.waiting > 0, model);
   } catch {
     box.textContent = "Can't reach the server";
   }
+}
+
+// Working now: on every tab, what's being answered (so a phone that opens Code AI sees it), with its clock. Tap it to
+// open that conversation (or that batch run).
+async function showWorking(busy, model) {
+  if (!busy) {
+    bar.hidden = true;
+    return;
+  }
+  const list = await fetch("api/queue").then((r) => r.json()).catch(() => null);
+  const now = list && (list.find((j) => j.status !== "waiting") || list[0]);
+  if (!now) {
+    bar.hidden = true;
+    return;
+  }
+  const advanced = location.hash.startsWith("#ask/advanced") || localStorage.getItem("codeai-ask-mode") === "advanced";
+  bar.href = now.conversation ? `#ask${advanced ? "/advanced" : ""}/${now.conversation}` : now.run ? `#bulk/${now.run}` : "#ask";
+  const name = model.id === now.model ? model.name : now.model;
+  const what = { loading: "loading the model", waiting: "waiting", thinking: "thinking", looking: "looking at files",
+    answering: "answering", checking: "building and testing" }[now.status] || now.status;
+  bar.innerHTML = `<span class="wn-dot"></span><span class="wn-text"></span><span class="wn-clock"></span><span class="wn-more"></span>`;
+  bar.querySelector(".wn-text").textContent =
+    `Working now: ${now.prompt.split("\n")[0].slice(0, 120)} · ${name} · ${what}`;
+  if (now.elapsed > 0) {
+    setClock(bar.querySelector(".wn-clock"), { elapsed: now.elapsed, phase_elapsed: now.phase_elapsed,
+      limit: now.plan?.phase === "planning" && now.plan_limit ? now.plan_limit : now.limit, plan: now.plan,
+      paused: now.paused });
+  }
+  const more = list.length - 1;
+  bar.querySelector(".wn-more").textContent = more ? `+${more} waiting` : "";
+  bar.hidden = false;
 }
 
 export const lastStatus = () => latest;

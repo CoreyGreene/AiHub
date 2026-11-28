@@ -1,0 +1,451 @@
+// The Task queue tab: different tasks, each set up like an Ask question (its own model, thinking, time limit, work
+// folder, worktree, switches), done one after another. Add opens a pop-up like Ask's; tap a task to change it.
+// The server keeps the list and works through it (server/tasks.py), so it carries on with the page closed.
+
+import { pick } from "./picker.js";
+import { fillResearchThinking } from "./research.js";
+
+const $ = (id) => document.getElementById(id);
+const tilde = (p) => (p || "").replace(/^\/Users\/[^/]+/, "~");
+const folderName = (p) => (p || "").split("/").filter(Boolean).pop() || p;
+
+let models = [];
+let editing = null;      // the task the pop-up is changing (null = adding one)
+let folder = "";         // the pop-up's work folder
+let timer = 0;
+let shown = false;
+
+const STATE = { queued: "To do", running: "Working", done: "Done", failed: "Failed", stopped: "Stopped" };
+const CHIP = { queued: "", running: "is-running", done: "is-done", failed: "is-failed", stopped: "is-stopped" };
+
+async function api(path, method = "GET", body) {
+  const res = await fetch(path, {
+    method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined,
+  }).catch(() => null);
+  if (!res) throw new Error("Can't reach the server.");
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || "That didn't work.");
+  return data;
+}
+
+function showError(text) {
+  $("tasks-error").textContent = text || "";
+  $("tasks-error").hidden = !text;
+}
+
+// ---------- the list ----------
+
+export async function showTasks() {
+  shown = true;
+  if (!models.length) await loadModels();
+  await refresh();
+}
+
+async function refresh() {
+  clearTimeout(timer);
+  let data;
+  try {
+    data = await api("api/tasks");
+  } catch (err) {
+    showError(err.message);
+    return;
+  }
+  draw(data);
+  // while it's working, keep the list up to date (only while this tab is on screen)
+  if (!$("view-tasks").hidden) timer = setTimeout(refresh, data.running ? 3000 : 15000);
+}
+
+function modelName(id) {
+  return models.find((m) => m.id === id)?.name || id || "the default model";
+}
+
+function draw(data) {
+  const list = $("task-list");
+  list.innerHTML = "";
+  $("tasks-empty").hidden = data.tasks.length > 0;
+  const left = data.tasks.filter((t) => t.state === "queued").length;
+  $("tasks-go").hidden = data.running;
+  $("tasks-go").disabled = !left;
+  $("tasks-stop").hidden = !data.running;
+  $("tasks-state").textContent = data.running ? "Working" : left ? `${left} to do` : data.tasks.length ? "All done" : "";
+  $("tasks-state").className = `chip ${data.running ? "is-running" : ""}`;
+  data.tasks.forEach((t, i) => list.append(row(t, i, data.tasks.length)));
+  finished = data.tasks.filter((t) => ["done", "failed", "stopped"].includes(t.state)).map((t) => t.id);
+  $("tasks-clear").hidden = !finished.length;
+  $("tasks-clear").textContent = `Clear finished (${finished.length})`;
+  removable = data.tasks.filter((t) => t.state !== "running").map((t) => t.id);
+  $("tasks-clear-all").hidden = !removable.length;
+  $("tasks-clear-all").textContent = `Remove all (${removable.length})`;
+  showCounts(data);
+}
+
+// The counts at the top (in queue, working, done, failed), and the number on the tab.
+function showCounts(data) {
+  const n = (state) => data.tasks.filter((t) => t.state === state).length;
+  const counts = [["In queue", n("queued"), "queued"], ["Working", n("running"), "running"], ["Done", n("done"), "done"],
+    ["Failed", n("failed"), "failed"], ["Stopped", n("stopped"), "stopped"]];
+  const box = $("tasks-counts");
+  box.innerHTML = "";
+  for (const [label, count, state] of counts) {
+    if (!count && !["queued", "running"].includes(state)) continue;   // (in queue and working always show)
+    const item = document.createElement("div");
+    item.className = `tasks-count is-${state}`;
+    item.innerHTML = `<strong></strong><span></span>`;
+    item.querySelector("strong").textContent = count;
+    item.querySelector("span").textContent = label;
+    box.append(item);
+  }
+  showBadge(n("queued") + n("running"));
+}
+
+function showBadge(count) {
+  const badge = $("tasks-badge");
+  badge.hidden = !count;
+  badge.textContent = count;
+}
+
+// The tab's number, kept up to date from any tab (every 20 seconds).
+async function badgeLoop() {
+  if ($("view-tasks").hidden) {
+    const data = await api("api/tasks").catch(() => null);
+    if (data) showBadge(data.tasks.filter((t) => t.state === "queued" || t.state === "running").length);
+  }
+  setTimeout(badgeLoop, 20000);
+}
+badgeLoop();
+
+function row(t, index, count) {
+  const li = document.createElement("li");
+  li.className = `task-row is-${t.state}`;
+  const editable = ["queued", "stopped", "failed"].includes(t.state);
+
+  const main = document.createElement(editable ? "button" : "div");
+  main.className = "task-main";
+  if (editable) {
+    main.type = "button";
+    main.title = "Change this task";
+    main.addEventListener("click", () => openDialog(t));
+  }
+  const title = document.createElement("span");
+  title.className = "task-title";
+  title.textContent = `${index + 1}. ${t.prompt.split("\n")[0].slice(0, 140)}`;
+  const meta = document.createElement("span");
+  meta.className = "task-meta muted small";
+  const where = t.worktree_made ? `${tilde(t.worktree_made.path)} (new worktree)`
+    : t.folder ? tilde(t.folder) + (t.worktree ? ` → worktree "${t.worktree_name}"` : "") : "all your folders";
+  meta.textContent = `${modelName(t.model)} · ${t.limit_minutes} min · ${where}`;
+  main.append(title, meta);
+  const live = t.live;
+  if (t.state === "running" && live) {
+    const now = document.createElement("span");
+    now.className = "task-now small";
+    const plan = live.plan;
+    const working = plan?.steps?.findIndex((x) => x.state === "working") ?? -1;
+    now.textContent = plan?.phase === "planning" ? "Over its time limit: making a plan…"
+      : plan && working >= 0 ? `Plan: step ${working + 1} of ${plan.steps.length}`
+      : { loading: "Loading the model…", waiting: "Waiting in the queue…", looking: "Looking at files…",
+          checking: "Final check: building and testing…" }[live.status]
+        || "Working…";
+    main.append(now);
+  }
+  if (t.final_check) {   // (Code AI's own build and tests once it finished: jobs.py _final_check)
+    const fc = t.final_check;
+    const check = document.createElement("span");
+    check.className = `task-check small ${fc.passed ? "is-passed" : "is-failed"}`;
+    check.textContent = (fc.passed ? "✅ Checks passed: " : "❌ Checks failed: ")
+      + fc.results.map((r) => `${r.name} ${r.passed ? "✓" : "✗"}`).join(", ");
+    main.append(check);
+  }
+  if (t.message) {
+    const note = document.createElement("span");
+    note.className = "task-note small";
+    note.textContent = t.message;
+    main.append(note);
+  }
+
+  const side = document.createElement("div");
+  side.className = "task-side";
+  const chip = document.createElement("span");
+  chip.className = `chip ${CHIP[t.state] || ""}`;
+  chip.textContent = STATE[t.state] || t.state;
+  side.append(chip);
+
+  const actions = document.createElement("div");
+  actions.className = "task-actions";
+  if (t.conversation) {
+    const open = document.createElement("a");
+    open.className = "button small-button";
+    open.href = `#ask/${t.conversation}`;
+    open.textContent = t.state === "running" ? "Watch" : "Answer";
+    actions.append(open);
+  }
+  if (["done", "failed", "stopped"].includes(t.state) && t.conversation) {
+    actions.append(button("Run again", async () => {
+      await act(() => api(`api/tasks/${t.id}/again`, "POST"));
+    }));
+  }
+  if (t.state !== "running") {   // (its worktree and its conversation are left as they are)
+    actions.append(sureButton("Remove", "Tap again to remove", () => act(() => api(`api/tasks/${t.id}`, "DELETE"))));
+  }
+  if (t.state !== "running" && count > 1) {
+    if (index > 0) actions.append(button("↑", () => act(() => api(`api/tasks/${t.id}/move`, "POST", { step: -1 })), "Move up"));
+    if (index < count - 1) actions.append(button("↓", () => act(() => api(`api/tasks/${t.id}/move`, "POST", { step: 1 })), "Move down"));
+  }
+  li.append(main, side, actions);
+  return li;
+}
+
+// A button that needs two taps (the first turns it red for 4 seconds), so a slip doesn't lose anything.
+function sureButton(label, sure, onSure) {
+  const b = button(label, () => {
+    if (!b.classList.contains("sure")) {
+      b.classList.add("sure");
+      b.textContent = sure;
+      setTimeout(() => { b.classList.remove("sure"); b.textContent = label; }, 4000);
+      return;
+    }
+    onSure();
+  });
+  return b;
+}
+
+function button(label, onClick, title = "") {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "button small-button";
+  b.textContent = label;
+  if (title) b.title = title;
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+async function act(fn) {
+  showError("");
+  try {
+    await fn();
+  } catch (err) {
+    showError(err.message);
+  }
+  await refresh();
+}
+
+$("task-add").addEventListener("click", () => openDialog(null));
+// Clear finished: every done, failed and stopped task off the list at once (their worktrees and conversations stay)
+let finished = [];
+$("tasks-clear").addEventListener("click", async () => {
+  const b = $("tasks-clear");
+  if (!b.classList.contains("sure")) {
+    b.classList.add("sure");
+    b.textContent = `Tap again to remove ${finished.length}`;
+    setTimeout(() => { b.classList.remove("sure"); b.textContent = `Clear finished (${finished.length})`; }, 4000);
+    return;
+  }
+  b.classList.remove("sure");
+  await act(async () => { for (const id of finished) await api(`api/tasks/${id}`, "DELETE"); });
+});
+// Remove all: every task not being worked on, queued ones too (their worktrees and conversations stay)
+let removable = [];
+$("tasks-clear-all").addEventListener("click", async () => {
+  const b = $("tasks-clear-all");
+  if (!b.classList.contains("sure")) {
+    b.classList.add("sure");
+    b.textContent = `Tap again to remove ${removable.length}`;
+    setTimeout(() => { b.classList.remove("sure"); b.textContent = `Remove all (${removable.length})`; }, 4000);
+    return;
+  }
+  b.classList.remove("sure");
+  await act(async () => { for (const id of removable) await api(`api/tasks/${id}`, "DELETE"); });
+});
+$("tasks-go").addEventListener("click", () => act(() => api("api/tasks-go", "POST")));
+$("tasks-stop").addEventListener("click", () => act(() => api("api/tasks-stop", "POST")));
+
+// ---------- the pop-up: a task set up like an Ask question ----------
+
+async function loadModels() {
+  const data = await api("api/models").catch(() => ({ models: [] }));
+  models = data.models || [];
+  const select = $("task-model");
+  select.innerHTML = "";
+  for (const m of models) select.add(new Option(m.name, m.id));
+  select.dataset.default = data.default || models[0]?.id || "";
+  const research = $("task-research-model");
+  research.innerHTML = "";
+  for (const m of models) research.add(new Option(m.name, m.id));
+  research.dataset.default = (models.find((m) => /qwen3\.8/i.test(m.name)) || models[0] || {}).id || "";
+}
+
+function showThinking(value = "") {
+  const m = models.find((x) => x.id === $("task-model").value);
+  const levels = (m?.thinking || []).filter((t) => t.where === "both" || t.where === "advanced");   // (Advanced's)
+  $("task-thinking-field").hidden = !levels.length;
+  const select = $("task-thinking");
+  select.innerHTML = "";
+  for (const t of levels) select.add(new Option(t.label, t.id));
+  if (levels.some((t) => t.id === value)) select.value = value;
+}
+$("task-model").addEventListener("change", () => showThinking());
+function showTaskSplit() {
+  $("task-split-models").hidden = !$("task-split").checked;
+  $("task-model-label").textContent = $("task-split").checked ? "Working model" : "Model";
+  $("task-plan-first").closest(".switch-row").hidden = $("task-split").checked;   // (research comes first anyway)
+  showTaskPlanTime();
+}
+$("task-split").addEventListener("change", showTaskSplit);
+// Planning time: only with the split or Plan first on (else a plan over the time limit gets the limit)
+const taskPlanTimeUsed = () => $("task-split").checked || $("task-plan-first").checked;
+function showTaskPlanTime() {
+  $("task-plan-minutes-field").hidden = !taskPlanTimeUsed();
+}
+$("task-plan-first").addEventListener("change", showTaskPlanTime);
+$("task-research-model").addEventListener("change", () =>
+  fillResearchThinking($("task-research-thinking"), models, $("task-research-model").value));
+
+function setFolder(path) {
+  folder = path || "";
+  $("task-folder-shown").textContent = folder ? tilde(folder) : "All your folders";
+  $("task-folder-shown").classList.toggle("muted", !folder);
+  $("task-folder-clear").hidden = !folder;
+  $("task-can-run").disabled = !folder;
+  showWorktree();
+}
+
+let worktreeOk = false;
+async function showWorktree() {
+  const box = $("task-worktree-plan");
+  worktreeOk = false;
+  box.hidden = !$("task-worktree").checked;
+  $("task-worktree-name-field").hidden = !$("task-worktree").checked;
+  if (box.hidden) return;
+  box.classList.remove("problem");
+  if (!folder) {
+    $("task-worktree-path").textContent = "Pick a work folder: the worktree is made from its repo.";
+    $("task-worktree-branch").textContent = "";
+    return;
+  }
+  const asked = folder;
+  $("task-worktree-path").textContent = "…";
+  const name = $("task-worktree-name").value.trim();
+  const res = await fetch(`api/worktree?folder=${encodeURIComponent(folder)}&name=${encodeURIComponent(name)}` +
+    `&prompt=${encodeURIComponent(name ? "" : $("task-prompt").value.slice(0, 300))}`).catch(() => null);
+  if (asked !== folder || !$("task-worktree").checked) return;
+  const data = res ? await res.json().catch(() => ({})) : {};
+  if (!res || !res.ok) {
+    box.classList.add("problem");
+    $("task-worktree-path").textContent = data.detail || "Can't reach the server.";
+    $("task-worktree-branch").textContent = "";
+    return;
+  }
+  worktreeOk = true;
+  $("task-worktree-path").textContent = tilde(data.path);
+  $("task-worktree-branch").textContent = data.existing
+    ? `Already there: the task works in this worktree as it is (branch ${data.branch}).`
+    : `New branch ${data.branch}, from ${data.from}. Made when the task starts; later tasks with the same name use it too.`;
+}
+$("task-worktree").addEventListener("change", showWorktree);
+let nameTimer = 0;
+const previewSoon = () => { clearTimeout(nameTimer); nameTimer = setTimeout(showWorktree, 400); };
+$("task-worktree-name").addEventListener("input", previewSoon);
+$("task-prompt").addEventListener("input", () => { if ($("task-worktree").checked && !$("task-worktree-name").value.trim()) previewSoon(); });
+$("task-folder-choose").addEventListener("click", async () => {
+  const path = await pick({ mode: "folder", start: folder });
+  if (path) setFolder(path);
+});
+$("task-folder-clear").addEventListener("click", () => setFolder(""));
+
+function formError(text) {
+  $("task-form-error").textContent = text || "";
+  $("task-form-error").hidden = !text;
+}
+
+async function openDialog(task) {
+  if (!models.length) await loadModels();
+  editing = task;
+  formError("");
+  $("task-dialog-title").textContent = task ? "Change this task" : "Add a task";
+  $("task-save").textContent = task ? "Save" : "Add";
+  $("task-remove").hidden = !task;
+  // a new task starts from the last one's settings (or Ask's), so a list of similar tasks is quick to make
+  const last = JSON.parse(localStorage.getItem("codeai-task-last") || "null") || {
+    model: localStorage.getItem("codeai-model") || "", limit_minutes: Number(localStorage.getItem("codeai-limit-minutes")) || 20,
+    folder: localStorage.getItem("codeai-work-folder") || "", worktree: true, can_edit: true, can_run: true,
+  };
+  const t = task || { ...last, prompt: "" };
+  const select = $("task-model");
+  select.value = models.some((m) => m.id === t.model) ? t.model : select.dataset.default;
+  showThinking(task ? t.thinking : "medium");   // (a new task: Medium thinking, the user's default for tasks)
+  $("task-limit").value = t.limit_minutes || 20;
+  $("task-plan-minutes").value = t.plan_minutes || 8;
+  $("task-prompt").value = t.prompt || "";
+  $("task-worktree").checked = !!t.worktree;
+  // a new task's name: the last one entered, so a batch shares one worktree unless you change or clear it
+  $("task-worktree-name").value = task ? t.worktree_name || "" : localStorage.getItem("codeai-task-last-name") || "";
+  $("task-can-edit").checked = t.can_edit !== false;
+  $("task-plan-first").checked = !!t.plan_first;
+  $("task-build-check").checked = t.build_check !== false;
+  $("task-split").checked = !!t.research_model;
+  $("task-research-model").value = models.some((m) => m.id === t.research_model) ? t.research_model
+    : $("task-research-model").dataset.default;
+  $("task-one-conversation").checked = !!t.one_conversation;
+  fillResearchThinking($("task-research-thinking"), models, $("task-research-model").value, task ? t.research_thinking : "");
+  showTaskSplit();
+  $("task-can-run").checked = t.can_run !== false;
+  setFolder(t.folder || "");
+  $("task-dialog").showModal();
+  if (!task) $("task-prompt").focus();
+}
+
+function closeDialog() {
+  $("task-dialog").close();
+  editing = null;
+}
+$("task-cancel").addEventListener("click", closeDialog);
+
+$("task-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const body = {
+    prompt: $("task-prompt").value.trim(), model: $("task-model").value,
+    thinking: $("task-thinking-field").hidden ? "" : $("task-thinking").value,
+    limit_minutes: Math.max(1, Math.min(240, Math.round(Number($("task-limit").value) || 20))),
+    plan_minutes: taskPlanTimeUsed() ? Math.max(1, Math.min(240, Math.round(Number($("task-plan-minutes").value) || 8))) : 0,
+    folder, worktree: $("task-worktree").checked, worktree_name: $("task-worktree-name").value.trim(),
+    can_edit: $("task-can-edit").checked, plan_first: $("task-plan-first").checked && !$("task-split").checked,
+    build_check: $("task-build-check").checked,
+    research_model: $("task-split").checked ? $("task-research-model").value : "",
+    research_thinking: $("task-split").checked ? $("task-research-thinking").value : "",
+    one_conversation: $("task-split").checked && $("task-one-conversation").checked,
+    can_run: $("task-can-run").checked && !!folder,
+  };
+  if (!body.prompt) return formError("Write the task first.");
+  if (body.worktree && !worktreeOk) return formError(folder ? "That folder can't have a worktree." : "Pick a work folder for the worktree.");
+  try {
+    if (editing) await api(`api/tasks/${editing.id}`, "PUT", body);
+    else await api("api/tasks", "POST", body);
+  } catch (err) {
+    return formError(err.message);
+  }
+  const { prompt, worktree_name, ...settings } = body;
+  localStorage.setItem("codeai-task-last", JSON.stringify(settings));
+  if (body.worktree) localStorage.setItem("codeai-task-last-name", worktree_name);   // (what was entered: blank too)
+  closeDialog();
+  await refresh();
+});
+
+$("task-remove").addEventListener("click", async () => {
+  if (!editing) return;
+  const b = $("task-remove");
+  if (!b.classList.contains("sure")) {   // two taps, so a slip doesn't lose a task
+    b.classList.add("sure");
+    b.textContent = "Tap again to remove";
+    setTimeout(() => { b.classList.remove("sure"); b.textContent = "Remove"; }, 4000);
+    return;
+  }
+  b.classList.remove("sure");
+  b.textContent = "Remove";
+  try {
+    await api(`api/tasks/${editing.id}`, "DELETE");
+  } catch (err) {
+    return formError(err.message);
+  }
+  closeDialog();
+  await refresh();
+});

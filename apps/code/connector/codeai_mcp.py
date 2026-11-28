@@ -8,7 +8,8 @@ in the same queue as yours, show "Claude asked" on the page, and are kept in His
 Hand-rolled on purpose (no packages to install): MCP over stdio is JSON-RPC 2.0, one message per line.
 
     Tools: codeai_ask, codeai_result, codeai_queue, codeai_stop, codeai_models, codeai_history,
-           codeai_bulk_start, codeai_bulk_status, codeai_bulk_stop
+           codeai_bulk_start, codeai_bulk_status, codeai_bulk_stop,
+           codeai_task_add, codeai_tasks, codeai_tasks_go, codeai_tasks_stop, codeai_task_remove (the Task queue tab)
 """
 
 import json
@@ -226,6 +227,77 @@ def pipeline_status(run: str = "", wait_seconds: float = 0) -> str:
     return "\n".join(lines)
 
 
+# ---------- the Task queue tab: tasks for the local models, done one after another ----------
+
+def _task_line(n: int, t: dict) -> str:
+    line = f"{n}. [{t['state']}] {t['id']}: {t['prompt'].splitlines()[0][:100]}"
+    where = (t.get("worktree_made") or {}).get("path") or t.get("folder") or "all folders"
+    line += f"\n   {t.get('model') or 'default model'}, {t['limit_minutes']} min, {where}"
+    if t.get("worktree") and not t.get("worktree_made"):
+        line += f" -> worktree \"{t.get('worktree_name', '')}\" when it starts"
+    live = t.get("live") or {}
+    plan = live.get("plan")
+    if plan and plan.get("steps"):
+        done = sum(1 for x in plan["steps"] if x["state"] == "done")
+        line += f"\n   plan: {done} of {len(plan['steps'])} steps done ({plan['phase']})"
+    if t.get("conversation"):
+        line += f"\n   conversation: {t['conversation']} (codeai_history shows it)"
+    if t.get("final_check"):   # (Code AI's own build and tests once it finished)
+        fc = t["final_check"]
+        line += ("\n   Final check " + ("passed: " if fc.get("passed") else "FAILED: ")
+                 + ", ".join(f"{r['name']} {'ok' if r['passed'] else 'failed'}" for r in fc.get("results", [])))
+    if t.get("message"):
+        line += f"\n   {t['message']}"
+    return line
+
+
+def task_add(prompt: str, folder: str = "", worktree: bool = False, name: str = "", model: str = "", thinking: str = "",
+             limit_minutes: float = 20, can_change_files: bool = True, can_run: bool = True, start: bool = False,
+             plan_first: bool = False, build_check: bool = True, plan_minutes: float = 8,
+             research_model: str = "", one_conversation: bool = False, research_thinking: str = "") -> str:
+    body = {"prompt": prompt, "folder": str(Path(folder).expanduser()) if folder else "", "worktree": bool(worktree),
+            "worktree_name": name, "plan_first": bool(plan_first), "build_check": bool(build_check),
+            "plan_minutes": plan_minutes, "research_model": research_model,
+            "one_conversation": bool(one_conversation), "research_thinking": research_thinking,
+            "model": model, "thinking": thinking, "limit_minutes": limit_minutes,
+            "can_edit": bool(can_change_files), "can_run": bool(can_run)}
+    t = api("POST", "/api/tasks", body)
+    out = f"Added task {t['id']} to the Task queue."
+    if t.get("worktree"):
+        out += f" Its worktree: ~/Desktop/{Path(t['folder']).name}-{t['worktree_name']}."
+    if start:
+        data = api("POST", "/api/tasks-go")
+        out += " The queue is working through its tasks." if data.get("running") else ""
+    else:
+        out += " It waits there until the queue is started (codeai_tasks_go, or Go on the page)."
+    return out
+
+
+def tasks_list() -> str:
+    data = api("GET", "/api/tasks")
+    if not data["tasks"]:
+        return "The Task queue is empty."
+    head = "Working through the tasks." if data["running"] else "Not running (codeai_tasks_go starts it)."
+    return head + "\n" + "\n".join(_task_line(n, t) for n, t in enumerate(data["tasks"], 1))
+
+
+def tasks_go() -> str:
+    data = api("POST", "/api/tasks-go")
+    left = sum(1 for t in data["tasks"] if t["state"] == "queued")
+    return f"The Task queue is working: {left} task{'s' if left != 1 else ''} to do after the current one." \
+        if data["running"] else "Nothing started."
+
+
+def tasks_stop() -> str:
+    api("POST", "/api/tasks-stop")
+    return "Stopped: the task being worked on stops where it is, and the next one doesn't start."
+
+
+def task_remove(task: str) -> str:
+    api("DELETE", f"/api/tasks/{task}")
+    return f"Removed task {task}."
+
+
 S = {"type": "string"}
 TOOLS = [
     {"name": "codeai_ask", "function": ask,
@@ -301,6 +373,60 @@ TOOLS = [
      "description": "A pipeline run's progress, step by step (or with no run: recent pipeline runs). wait_seconds (up "
                     "to 600) waits for it to finish first.",
      "inputSchema": {"type": "object", "properties": {"run": S, "wait_seconds": {"type": "number"}}}},
+    {"name": "codeai_task_add", "function": task_add,
+     "description": "Add a task to CodeAi's Task queue: a job for a local model on the user's Mac, done after the "
+                    "tasks before it, each in its own conversation. Use it to hand off tedious, well-defined work "
+                    "(small edits, renames, data or dialogue changes, writing tests) while you do the hard parts. "
+                    "Write the prompt as a complete brief: the goal, the files, the rules, and how to test it. A "
+                    "task still going after limit_minutes stops, makes a numbered plan and does it step by step. "
+                    "With a git repo as folder and worktree true, it works in a worktree on the Desktop "
+                    "(~/Desktop/<folder name>-<name>) on its own branch, and nothing is committed: the user reviews "
+                    "it. Tasks with the same name share one worktree, each carrying on from the one before (for "
+                    "steps that build on each other); give unrelated tasks different names (or none) so each is its "
+                    "own branch to review.",
+     "inputSchema": {"type": "object", "required": ["prompt"], "properties": {
+         "prompt": {**S, "description": "The task, as a clear and complete brief."},
+         "folder": {**S, "description": "Its work folder (it sees and changes only this one), e.g. "
+                    "~/code/my-game. Empty = it can read all the allowed folders, and can't run commands."},
+         "worktree": {"type": "boolean", "description": "Work in a git worktree of folder's repo (default false)."},
+         "name": {**S, "description": "The worktree's short name, e.g. fix-login (with worktree). The same name "
+                  "shares one worktree; empty = made from the prompt's first words."},
+         "model": {**S, "description": "A model id from codeai_models; empty = the default."},
+         "thinking": {**S, "description": "long / medium / short / off; empty = medium (a thinking budget of about "
+                      "4,000 tokens, so it doesn't go round in circles). long only for hard reasoning."},
+         "limit_minutes": {"type": "number", "description": "Minutes before it stops to plan (default 20, 1-240)."},
+         "research_model": {**S, "description": "Split research and work: this model (e.g. qwen38-flash-next) "
+                            "reads the project and writes up to 10 stories; `model` (e.g. gemma-31b) then does them in "
+                            "order, and one that fails stops the run. Empty = no split."},
+         "research_thinking": {**S, "description": "With research_model: its own thinking level (e.g. deep, 8,000 "
+                               "tokens, for qwen38-flash-next); empty = `thinking`."},
+         "one_conversation": {"type": "boolean", "description": "With research_model: the working model keeps one "
+                              "conversation through all the stories (default false: each story its own)."},
+         "plan_minutes": {"type": "number", "description": "Minutes it may look around before writing its plan, "
+                          "when it plans (plan_first, or over limit_minutes); then one last turn to write it down "
+                          "(default 8)."},
+         "build_check": {"type": "boolean", "description": "Build and run the tests to check its work (default "
+                         "true). False: it doesn't build or test; you or the user check it."},
+         "plan_first": {"type": "boolean", "description": "Write a short plan first, then do each step fresh (default "
+                        "false). Good for bigger tasks with several parts; not worth it for a one-line change."},
+         "can_change_files": {"type": "boolean", "description": "Let it change files (default true)."},
+         "can_run": {"type": "boolean", "description": "Let it run commands, tests and builds in a sandbox (default "
+                     "true; needs a folder)."},
+         "start": {"type": "boolean", "description": "Start working through the queue now (default false: it waits "
+                   "for codeai_tasks_go or the user's Go)."}}}},
+    {"name": "codeai_tasks", "function": tasks_list,
+     "description": "The Task queue: every task in order, its state (queued, running, done, failed, stopped), "
+                    "where it works, its plan's progress, and its conversation id (codeai_history shows the answer).",
+     "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "codeai_tasks_go", "function": tasks_go,
+     "description": "Start the Task queue: it works through the queued tasks one after another.",
+     "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "codeai_tasks_stop", "function": tasks_stop,
+     "description": "Stop the Task queue: the task being worked on stops, and the next doesn't start.",
+     "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "codeai_task_remove", "function": task_remove,
+     "description": "Remove a task from the Task queue (not one that's running).",
+     "inputSchema": {"type": "object", "required": ["task"], "properties": {"task": {**S, "description": "Its id."}}}},
     {"name": "codeai_history", "function": history,
      "description": "Past CodeAi conversations (newest first), or one in full when given its id.",
      "inputSchema": {"type": "object", "properties": {"conversation": S}}},
@@ -330,8 +456,9 @@ def handle(msg: dict):
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "codeai", "version": "1.0"},
             "instructions": "CodeAi runs local AI models on the user's Mac. Use codeai_ask to hand it work, then "
-                            "codeai_result to collect the answer. It's slower than you and can be wrong: review "
-                            "what comes back before using it.",
+                            "codeai_result to collect the answer. For a list of tedious jobs, add them to the Task "
+                            "queue (codeai_task_add) and they're done one after another. It's slower than you and "
+                            "can be wrong: review what comes back before using it.",
         })
     if method == "ping":
         return reply(msg_id, {})

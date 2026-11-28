@@ -20,7 +20,8 @@ function row(c, names) {
   open.href = `#ask/${c.id}`;
   open.querySelector("strong").textContent = c.title;
   const questions = `${c.questions} question${c.questions === 1 ? "" : "s"}`;
-  open.querySelector("span").textContent = `${names[c.model] || c.model} · ${questions} · ${when(c.updated)}`;
+  open.querySelector("span").textContent =
+    `${c.task ? "Task queue · " : ""}${names[c.model] || c.model} · ${questions} · ${when(c.updated)}`;
   el.querySelector(".danger").addEventListener("click", () => askToDelete(el, c));
   return el;
 }

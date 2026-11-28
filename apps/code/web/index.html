@@ -12,6 +12,7 @@
   <header class="top">
     <h1>CodeAi</h1>
     <div id="status" class="gpu">Memory: checking…</div>
+    <a id="working-now" class="working-now" hidden></a>
     <a href="#settings" class="gear" data-view="settings" aria-label="Settings">
       <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" fill="none"
            stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -23,7 +24,8 @@
 
   <nav class="tabs">
     <a href="#ask" class="tab" data-view="ask">Ask</a>
-    <a href="#bulk" class="tab" data-view="bulk">Bulk</a>
+    <a href="#tasks" class="tab" data-view="tasks">Task queue <span id="tasks-badge" class="tab-badge" hidden></span></a>
+    <a href="#bulk" class="tab" data-view="bulk">Batch</a>
     <a href="#pipelines" class="tab" data-view="pipelines">Pipelines</a>
     <a href="#history" class="tab" data-view="history">History</a>
   </nav>
@@ -41,10 +43,44 @@
           <select id="model" class="text-input"><option>Loading…</option></select>
           <span id="model-note" class="hint-line"></span>
         </label>
+        <label class="switch-row advanced-only" id="split-field">
+          <span>
+            <strong>Split research and work</strong>
+            <span class="muted small">A research model reads the project and writes up to 10 stories; the model above does them in order. One that fails stops the run.</span>
+          </span>
+          <input id="split" type="checkbox" role="switch">
+        </label>
+        <div class="advanced-only split-models" id="split-models" hidden>
+          <label class="field">
+            <span class="label">Research model</span>
+            <span class="research-row">
+              <select id="research-model" class="text-input"></select>
+              <button type="button" class="button small-button research-prompt-open">Research prompt</button>
+            </span>
+          </label>
+          <label class="field">
+            <span class="label">Research thinking</span>
+            <select id="research-thinking" class="text-input"></select>
+          </label>
+          <label class="switch-row">
+            <span><strong>Keep one conversation for all the stories</strong><span class="muted small">Off: each story starts fresh, with the list and notes from the stories before.</span></span>
+            <input id="one-conversation" type="checkbox" role="switch">
+          </label>
+        </div>
 
         <label class="field" id="thinking-field" hidden>
           <span class="label">Thinking</span>
           <select id="thinking" class="text-input"></select>
+        </label>
+        <label class="field advanced-only" id="limit-field">
+          <span class="label">Time limit</span>
+          <span class="limit-row"><input id="limit-minutes" class="text-input limit-input" type="number" min="1" max="240" step="1" value="20" inputmode="numeric"> minutes</span>
+          <span class="hint-line">Still working after this long, it stops, makes a short plan, and does each step fresh (this long each).</span>
+        </label>
+        <label class="field advanced-only" id="plan-limit-field">
+          <span class="label">Planning time</span>
+          <span class="limit-row"><input id="plan-minutes" class="text-input limit-input" type="number" min="1" max="240" step="1" value="8" inputmode="numeric"> minutes</span>
+          <span class="hint-line">When it plans (Plan first, or over its time limit): how long it may look around before writing the plan. Then one last turn to write it down.</span>
         </label>
 
         <label class="field">
@@ -63,6 +99,38 @@
           </div>
           <span class="hint-line">Pick a project and it can only see and change files inside it. Git is always off limits.</span>
           <span id="work-checks" class="hint-line" hidden></span>
+          <label class="switch-row advanced-only" id="build-check-field">
+            <span>
+              <strong>Build and test to check its work</strong>
+              <span class="muted small">With Can run commands: after changing files it builds and runs the tests. Off: it doesn't build; you check it.</span>
+            </span>
+            <input id="build-check" type="checkbox" role="switch" checked>
+          </label>
+          <label class="switch-row advanced-only" id="plan-first-field">
+            <span>
+              <strong>Plan first</strong>
+              <span class="muted small">Writes a short plan before starting, then does each step fresh. Good for bigger jobs with several parts.</span>
+            </span>
+            <input id="plan-first" type="checkbox" role="switch">
+          </label>
+          <div class="advanced-only" id="worktree-field">
+            <label class="switch-row worktree-switch">
+              <span>
+                <strong>Work in a new worktree</strong>
+                <span class="muted small">A copy of the repo on the Desktop, on its own branch: made when you ask, or used as it is if it's already there. Your folder isn't touched.</span>
+              </span>
+              <input id="use-worktree" type="checkbox" role="switch">
+            </label>
+            <label class="field worktree-name" id="worktree-name-field" hidden>
+            <span class="label small">Name <span class="muted">(blank: made from the question)</span></span>
+            <input id="worktree-name" class="text-input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="e.g. fix-login">
+          </label>
+          <div id="worktree-plan" class="worktree-plan" hidden>
+              <span class="label small">New worktree</span>
+              <span id="worktree-path" class="picked-path"></span>
+              <span id="worktree-branch" class="hint-line"></span>
+            </div>
+          </div>
         </div>
 
         <div class="field">
@@ -131,17 +199,39 @@
     </div>
   </main>
 
+  <main id="view-tasks" class="view" hidden>
+    <section class="card tasks-card">
+      <div class="result-head tasks-head">
+        <h2>Task queue</h2>
+        <span id="tasks-state" class="chip"></span>
+      </div>
+      <div id="tasks-counts" class="tasks-counts" aria-live="polite"></div>
+      <p class="muted small">Different tasks, each with its own settings, done one after another. Each is an Ask
+        question: it gets its own conversation in History, and the time limit's plan if it needs one.</p>
+      <div class="tasks-actions">
+        <button id="task-add" type="button" class="button">+ Add task</button>
+        <button id="tasks-go" type="button" class="primary">Go</button>
+        <button id="tasks-stop" type="button" class="button" hidden>Stop</button>
+        <button id="tasks-clear" type="button" class="button" hidden>Clear finished</button>
+        <button id="tasks-clear-all" type="button" class="button" hidden>Remove all</button>
+      </div>
+      <p id="tasks-error" class="error-line" role="status" hidden></p>
+      <ol id="task-list" class="task-list"></ol>
+      <p id="tasks-empty" class="muted small" hidden>No tasks yet. Add one: it's set up like a question on Ask.</p>
+    </section>
+  </main>
+
   <main id="view-bulk" class="view" hidden>
     <div id="bulk-start-area" class="create-area">
       <form id="bulk-form" class="card" novalidate>
-        <h2>New bulk run</h2>
-        <p class="muted small bulk-intro">One prompt over a list of items. The bulk file holds both: the prompt (with
+        <h2>New batch run</h2>
+        <p class="muted small bulk-intro">One prompt over a list of items. The batch file holds both: the prompt (with
           {field} for each item's parts) and the items. Each item is asked on its own, with a fresh memory, so the
           500th is as careful as the first.</p>
         <div class="field">
-          <span class="label">Bulk file (JSON)</span>
+          <span class="label">Batch file (JSON)</span>
           <div class="bulk-file-row">
-            <button id="bulk-open" type="button" class="button small-button">Open a bulk file</button>
+            <button id="bulk-open" type="button" class="button small-button">Open a batch file</button>
             <button id="bulk-paste" type="button" class="button small-button">Paste JSON</button>
             <button id="bulk-example" type="button" class="button small-button">Show an example</button>
           </div>
@@ -233,7 +323,7 @@
       <div class="pipe-left">
         <form id="pipe-run-form" class="card" novalidate>
           <h2>Run a pipeline</h2>
-          <p class="muted small">Saved bulk files, one after another: each step works on the files the step before
+          <p class="muted small">Saved batch files, one after another: each step works on the files the step before
             changed. The originals are never touched; every step's changed files go in its own folder under the output.</p>
           <label class="field">
             <span class="label">Pipeline</span>
@@ -278,7 +368,7 @@
             <span class="label">Steps</span>
             <ol id="pipe-steps" class="pipe-steps"></ol>
             <button id="pipe-add" type="button" class="button">+ Add step</button>
-            <span class="hint-line">Steps are bulk files from the Saved list (Save to list, on the Bulk tab).</span>
+            <span class="hint-line">Steps are batch files from the Saved list (Save to list, on the Batch tab).</span>
           </div>
           <span id="pipe-build-note" class="hint-line"></span>
           <div class="picked-row">
@@ -298,7 +388,7 @@
           <div id="pipe-saved" class="history-list"></div>
         </section>
         <section class="card">
-          <h2>Saved bulk files</h2>
+          <h2>Saved batch files</h2>
           <div id="bulk-saved-list" class="history-list"></div>
         </section>
       </div>
@@ -347,6 +437,117 @@
   </main>
 
   <script type="module" src="js/main.js?v={{v}}"></script>
+  <dialog id="task-dialog" class="picker task-dialog">
+    <form id="task-form" method="dialog" novalidate>
+      <div class="picker-head">
+        <strong id="task-dialog-title">Add a task</strong>
+        <button id="task-cancel" type="button" class="button small-button">Cancel</button>
+      </div>
+      <label class="field">
+        <span class="label" id="task-model-label">Model</span>
+        <select id="task-model" class="text-input"></select>
+      </label>
+      <label class="switch-row">
+        <span><strong>Split research and work</strong><span class="muted small">A research model writes up to 10 stories; the model above does them in order.</span></span>
+        <input id="task-split" type="checkbox" role="switch">
+      </label>
+      <div class="split-models" id="task-split-models" hidden>
+        <label class="field">
+          <span class="label">Research model</span>
+          <span class="research-row">
+            <select id="task-research-model" class="text-input"></select>
+            <button type="button" class="button small-button research-prompt-open">Research prompt</button>
+          </span>
+        </label>
+        <label class="field">
+          <span class="label">Research thinking</span>
+          <select id="task-research-thinking" class="text-input"></select>
+        </label>
+        <label class="switch-row">
+          <span><strong>Keep one conversation for all the stories</strong></span>
+          <input id="task-one-conversation" type="checkbox" role="switch">
+        </label>
+      </div>
+      <label class="field" id="task-thinking-field">
+        <span class="label">Thinking</span>
+        <select id="task-thinking" class="text-input"></select>
+      </label>
+      <label class="field">
+        <span class="label">Time limit</span>
+        <span class="limit-row"><input id="task-limit" class="text-input limit-input" type="number" min="1" max="240" step="1" value="20" inputmode="numeric"> minutes</span>
+      </label>
+      <label class="field" id="task-plan-minutes-field">
+        <span class="label">Planning time</span>
+        <span class="limit-row"><input id="task-plan-minutes" class="text-input limit-input" type="number" min="1" max="240" step="1" value="8" inputmode="numeric"> minutes</span>
+      </label>
+      <label class="field">
+        <span class="label">Task</span>
+        <textarea id="task-prompt" rows="6" placeholder="What should it do? Say which files, and how to test it."></textarea>
+      </label>
+      <div class="field">
+        <span class="label">Work folder</span>
+        <div class="picked-row">
+          <span id="task-folder-shown" class="picked-path muted">All your folders</span>
+          <button id="task-folder-choose" type="button" class="button small-button">Choose folder</button>
+          <button id="task-folder-clear" type="button" class="button small-button" hidden>Clear</button>
+        </div>
+        <label class="switch-row worktree-switch">
+          <span>
+            <strong>Work in a new worktree</strong>
+            <span class="muted small">On the Desktop, on its own branch: made when the task starts, or used as it is if it's already there.</span>
+          </span>
+          <input id="task-worktree" type="checkbox" role="switch">
+        </label>
+        <label class="field worktree-name" id="task-worktree-name-field" hidden>
+          <span class="label small">Name <span class="muted">(the same name shares one worktree; blank: made from the task)</span></span>
+          <input id="task-worktree-name" class="text-input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="e.g. rename-player">
+        </label>
+        <div id="task-worktree-plan" class="worktree-plan" hidden>
+          <span class="label small">New worktree</span>
+          <span id="task-worktree-path" class="picked-path"></span>
+          <span id="task-worktree-branch" class="hint-line"></span>
+        </div>
+      </div>
+      <label class="switch-row">
+        <span><strong>Build and test to check its work</strong><span class="muted small">Off: it doesn't build or run tests; you check it.</span></span>
+        <input id="task-build-check" type="checkbox" role="switch" checked>
+      </label>
+      <label class="switch-row">
+        <span><strong>Plan first</strong><span class="muted small">A short plan before starting, then each step fresh. For bigger jobs.</span></span>
+        <input id="task-plan-first" type="checkbox" role="switch">
+      </label>
+      <label class="switch-row">
+        <span><strong>Can change files</strong><span class="muted small">Each file is backed up first: Undo puts it back.</span></span>
+        <input id="task-can-edit" type="checkbox" role="switch" checked>
+      </label>
+      <label class="switch-row">
+        <span><strong>Can run commands</strong><span class="muted small">With a work folder: tests, a build. In a sandbox.</span></span>
+        <input id="task-can-run" type="checkbox" role="switch" checked>
+      </label>
+      <p id="task-form-error" class="error-line" role="status" hidden></p>
+      <div class="task-dialog-actions">
+        <button id="task-save" type="submit" class="primary">Add</button>
+        <button id="task-remove" type="button" class="button" hidden>Remove</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="research-dialog" class="picker research-dialog">
+    <div class="picker-head">
+      <strong>Research prompt</strong>
+      <button id="research-cancel" type="button" class="button small-button">Cancel</button>
+    </div>
+    <p class="muted small">What the research model is told when the work is split. <code>{question}</code> is the
+      request, <code>{most}</code> the most stories (10), <code>{testing}</code> how a story is checked. Used by Ask,
+      the Task queue and Claude's tasks alike.</p>
+    <textarea id="research-text" rows="18" spellcheck="false"></textarea>
+    <p id="research-note" class="hint-line"></p>
+    <div class="task-dialog-actions">
+      <button id="research-save" type="button" class="primary">Save</button>
+      <button id="research-default" type="button" class="button">Back to the default</button>
+    </div>
+  </dialog>
+
   <dialog id="picker" class="picker">
     <div class="picker-head">
       <strong id="picker-title">Choose a folder</strong>
@@ -365,7 +566,7 @@
       <strong>Add a step</strong>
       <button id="step-pick-close" type="button" class="button small-button">Cancel</button>
     </div>
-    <span class="hint-line">Pick a saved bulk file. It runs on the files the step before changed.</span>
+    <span class="hint-line">Pick a saved batch file. It runs on the files the step before changed.</span>
     <div id="step-pick-list" class="picker-list"></div>
   </dialog>
 </body>

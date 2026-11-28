@@ -1,0 +1,252 @@
+"""The Task queue tab: a list of different tasks, each its own question with its own settings (the Ask tab's: model,
+thinking, time limit, work folder, a new worktree, can change files, can run commands), done one after another.
+
+Go starts the first task still to do; when its answer is finished the next one starts, until none are left or you
+press Stop. Each task is an ordinary Ask question (asking.start), so it gets its own conversation in History, the
+time-limit rule (jobs.py) and its plan box, and opens on the Ask tab like any other.
+
+The list is kept in task-queue/tasks.json (git-ignored), saved on every change. A task that was going when Code AI
+stopped shows as stopped; Go starts it again.
+
+A task's state: queued (to do), running, done, failed (it couldn't start, or the answer failed), stopped.
+"""
+
+import json
+import threading
+import time
+import uuid
+
+from . import asking, history, jobs, settings, worktrees
+
+FIELDS = {"prompt": "", "model": "", "thinking": "", "limit_minutes": 20, "folder": "", "worktree": False,
+          "worktree_name": "", "can_edit": True, "can_run": True, "plan_first": False, "build_check": True,
+          "plan_minutes": 8, "research_model": "", "one_conversation": False,
+          "research_thinking": ""}
+DEFAULT_THINKING = "medium"   # the user, 2026-11-28: tasks run unattended, so thinking has a budget unless one says
+EDITABLE = ("queued", "stopped", "failed")
+
+_lock = threading.RLock()
+_tasks: list[dict] = []
+_loaded = False
+_runner = {"thread": None, "stop": False, "current": None}
+
+
+class TaskError(Exception):
+    pass
+
+
+def _path():
+    return settings.folder("tasks_dir") / "tasks.json"
+
+
+def _load():
+    global _loaded
+    if _loaded:
+        return
+    try:
+        _tasks[:] = json.loads(_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        _tasks[:] = []
+    for t in _tasks:
+        if t["state"] == "running":
+            t.update(state="stopped", message="Code AI stopped while it was working on this.")
+    _loaded = True
+
+
+def _save():
+    path = _path()
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(_tasks, indent=1), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _clean(data: dict) -> dict:
+    out = {}
+    for key, default in FIELDS.items():
+        value = data.get(key, default)
+        out[key] = type(default)(value) if value is not None else default
+    out["prompt"] = out["prompt"].strip()
+    if not out["prompt"]:
+        raise TaskError("Write the task first.")
+    out["limit_minutes"] = max(1, min(int(out["limit_minutes"] or 20), 240))
+    out["plan_minutes"] = max(0, min(int(out["plan_minutes"] or 0), 240))   # (0: a plan over the limit gets the limit)
+    if not out["thinking"]:
+        m = settings.model(out["model"]) or (settings.models() or [{}])[0]
+        if DEFAULT_THINKING in m.get("thinking", []):
+            out["thinking"] = DEFAULT_THINKING
+    if out["worktree"] and not out["worktree_name"].strip():
+        # (no name: one from the prompt, worked out now so the list shows which worktree it'll use)
+        out["worktree_name"] = worktrees.slug(out["prompt"])
+    out["worktree_name"] = worktrees.slug(out["worktree_name"], words=8) if out["worktree"] else ""
+    if out["worktree"] and not out["folder"]:
+        raise TaskError("Pick a work folder for the worktree to be made from.")
+    return out
+
+
+def _find(task_id: str) -> dict:
+    found = next((t for t in _tasks if t["id"] == task_id), None)
+    if found is None:
+        raise TaskError("That task isn't in the list any more.")
+    return found
+
+
+def as_json(task: dict) -> dict:
+    """A task as JSON: its settings (what POST /api/tasks takes, so it can be added again as it is) and how it went."""
+    made = task.get("worktree_made") or {}
+    took = (task["finished"] - task["started"]) / 60 if task.get("finished") and task.get("started") else None
+    return {
+        **{k: task[k] for k in FIELDS},
+        "result": {
+            "id": task["id"], "state": task["state"], "message": task.get("message", ""),
+            "worktree": {"path": made.get("path"), "branch": made.get("branch"),
+                         "existing": made.get("existing", False)} if made else None,
+            "started": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(task["started"])) if task.get("started") else None,
+            "finished": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(task["finished"])) if task.get("finished") else None,
+            "minutes": round(took, 1) if took is not None else None,
+            "final_check": task.get("final_check"),
+        },
+    }
+
+
+def listing() -> dict:
+    """Every task, in order; a running one with its answer's status and plan (jobs.status)."""
+    with _lock:
+        _load()
+        out = []
+        for t in _tasks:
+            item = dict(t)
+            if t["state"] == "running" and t.get("job"):
+                st = jobs.status(t["job"]) or {}
+                item["live"] = {"status": st.get("status"), "plan": st.get("plan"), "seconds": st.get("seconds")}
+            out.append(item)
+        return {"tasks": out, "running": _running(), "current": _runner["current"]}
+
+
+def add(data: dict) -> dict:
+    with _lock:
+        _load()
+        task = {"id": uuid.uuid4().hex[:12], **_clean(data), "state": "queued", "added": time.time(),
+                "job": "", "conversation": "", "worktree_made": None, "message": "", "started": None,
+                "finished": None}
+        _tasks.append(task)
+        _save()
+        return task
+
+
+def edit(task_id: str, data: dict) -> dict:
+    with _lock:
+        _load()
+        task = _find(task_id)
+        if task["state"] not in EDITABLE:
+            raise TaskError("A task can't be changed once it's running or done (Run again makes it a new one).")
+        task.update(_clean(data), state="queued", message="")
+        _save()
+        return task
+
+
+def remove(task_id: str) -> None:
+    with _lock:
+        _load()
+        task = _find(task_id)
+        if task["state"] == "running":
+            raise TaskError("It's working on that task: Stop first.")
+        _tasks.remove(task)
+        _save()
+
+
+def move(task_id: str, step: int) -> None:
+    """Up (-1) or down (+1) the list."""
+    with _lock:
+        _load()
+        task = _find(task_id)
+        i = _tasks.index(task)
+        j = max(0, min(len(_tasks) - 1, i + step))
+        _tasks.insert(j, _tasks.pop(i))
+        _save()
+
+
+def again(task_id: str) -> dict:
+    """A finished (done, failed or stopped) task back in the list to do, as a fresh question."""
+    with _lock:
+        _load()
+        task = _find(task_id)
+        if task["state"] == "running":
+            raise TaskError("It's still working on that task.")
+        task.update(state="queued", job="", conversation="", worktree_made=None, message="", started=None,
+                    finished=None, final_check=None)
+        _save()
+        return task
+
+
+def _running() -> bool:
+    thread = _runner["thread"]
+    return thread is not None and thread.is_alive()
+
+
+def go() -> dict:
+    with _lock:
+        _load()
+        if not any(t["state"] == "queued" for t in _tasks):
+            raise TaskError("Nothing to do: every task is done (Run again puts one back).")
+        if not _running():
+            _runner["stop"] = False
+            _runner["thread"] = threading.Thread(target=_run, daemon=True)
+            _runner["thread"].start()
+    return listing()
+
+
+def stop() -> dict:
+    """Stop the task being worked on, and don't start the next."""
+    with _lock:
+        _runner["stop"] = True
+        current = next((t for t in _tasks if t["id"] == _runner["current"]), None)
+        if current and current.get("job"):
+            jobs.remove(current["job"])
+    return listing()
+
+
+def _run():
+    while True:
+        with _lock:
+            if _runner["stop"]:
+                break
+            task = next((t for t in _tasks if t["state"] == "queued"), None)
+            if task is None:
+                break
+            _runner["current"] = task["id"]
+            task.update(state="running", started=time.time(), message="")
+            _save()
+        try:
+            started = asking.start(task["prompt"], task["model"], task["thinking"], task["can_edit"], task["folder"],
+                                   task["can_run"], task["limit_minutes"], task["worktree"],
+                                   worktree_name=task.get("worktree_name", ""), plan_first=task.get("plan_first", False),
+                                   build_check=task.get("build_check", True),
+                                   plan_minutes=task.get("plan_minutes", 8),
+                                   research_model=task.get("research_model", ""),
+                                   one_conversation=task.get("one_conversation", False),
+                                   research_thinking=task.get("research_thinking", ""))
+        except asking.AskError as err:
+            with _lock:
+                task.update(state="failed", message=str(err), finished=time.time())
+                _save()
+            continue
+        with _lock:
+            task.update(job=started["job"], conversation=started["conversation"], worktree_made=started["worktree"])
+            _save()
+        final = {}
+        while True:   # wait for its answer to finish
+            final = jobs.status(started["job"]) or {"status": "done"}
+            if final["status"] not in jobs.ACTIVE:
+                break
+            time.sleep(2)
+        with _lock:
+            state = {"done": "done", "stopped": "stopped"}.get(final["status"], "failed")
+            task.update(state=state, message=final.get("message", ""), finished=time.time(),
+                        final_check=final.get("final_check"))
+            _save()
+        try:   # the finished task, as JSON, kept with its conversation (History shows it)
+            history.set_field(task["conversation"], "task", as_json(task))
+        except (OSError, ValueError, KeyError):
+            pass
+    with _lock:
+        _runner["current"] = None

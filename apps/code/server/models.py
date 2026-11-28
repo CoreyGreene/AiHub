@@ -184,19 +184,30 @@ def _ensure(model_id: str, on_stage) -> None:
     with _lock:
         taken = {srv["port"] for srv in _servers.values()}
     port = next(p for p in (s["model_port"], s["model_port"] + 1) if p not in taken)
-    proc = subprocess.Popen(
-        [sys.executable, "-m", "server.model_server", "--model", m["path"], "--host", "127.0.0.1",
-         "--port", str(port), "--prompt-cache-size", str(s["prompt_cache_size"]), *m.get("server_args", [])],
-        cwd=settings.ROOT, env=env, stdout=log, stderr=subprocess.STDOUT,
-    )
+    if _vlm(m):   # (a model only mlx-vlm runs, e.g. Qwen3.8 Flash Next: its own server, in the Python m["python"] names)
+        python = str(Path(m.get("python", "")).expanduser())
+        if not m.get("python") or not Path(python).exists():
+            raise ModelError(f"{m['name']} needs mlx-vlm: set its \"python\" (a Python with mlx-vlm) in settings.")
+        command = [python, "-m", "mlx_vlm.server", "--model", m["path"], "--host", "127.0.0.1", "--port", str(port),
+                   *m.get("server_args", [])]
+        env = {**env, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
+    else:
+        command = [sys.executable, "-m", "server.model_server", "--model", m["path"], "--host", "127.0.0.1",
+                   "--port", str(port), "--prompt-cache-size", str(s["prompt_cache_size"]), *m.get("server_args", [])]
+    proc = subprocess.Popen(command, cwd=settings.ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
     with _lock:
-        _servers[model_id] = {"proc": proc, "port": port, "state": "loading", "used": time.time(), "busy": 0}
+        _servers[model_id] = {"proc": proc, "port": port, "state": "loading", "used": time.time(), "busy": 0,
+                              "model": m["path"] if _vlm(m) else ""}
     for _ in range(900):
         if proc.poll() is not None:
             _stop(model_id)
             raise ModelError(f"{m['name']} stopped while loading (see logs/model.log).")
         try:
             urllib.request.urlopen(_url("/v1/models", model_id), timeout=2)
+            if _vlm(m):   # (mlx-vlm answers that before its model has loaded: 503 to a question until it has)
+                probe = {"model": m["path"], "messages": [{"role": "user", "content": "hi"}], "max_tokens": 1}
+                urllib.request.urlopen(urllib.request.Request(_url("/v1/chat/completions", model_id),
+                                       json.dumps(probe).encode(), {"Content-Type": "application/json"}), timeout=600)
             with _lock:
                 _servers[model_id]["state"] = "ready"
             return
@@ -204,6 +215,29 @@ def _ensure(model_id: str, on_stage) -> None:
             time.sleep(1)
     _stop(model_id)
     raise ModelError(f"{m['name']} didn't finish loading in 15 minutes.")
+
+
+def _vlm(m: dict) -> bool:
+    return m.get("server") == "mlx_vlm"
+
+
+SAMPLING_KEYS = ("temperature", "top_p", "top_k", "min_p", "repetition_penalty", "presence_penalty")
+_sampling: dict[str, dict] = {}
+
+
+def sampling(m: dict) -> dict:
+    """How the model picks its words: its makers' own settings (its folder's generation_config.json: Gemma 4's
+    temperature 1.0, top_p 0.95, top_k 64), with the model's "sampling" in Code AI's settings over them. Without
+    them the model server picks the single likeliest word every time (temperature 0), and thinking models then go round
+    in circles, the same sentence again and again (the user's runs, 2026-11-28)."""
+    path = m.get("path", "")
+    if path not in _sampling:
+        try:
+            config = json.loads((Path(path) / "generation_config.json").read_text())
+        except (OSError, ValueError):
+            config = {}
+        _sampling[path] = {k: config[k] for k in SAMPLING_KEYS if isinstance(config.get(k), (int, float))}
+    return {**_sampling[path], **{k: v for k, v in (m.get("sampling") or {}).items() if k in SAMPLING_KEYS}}
 
 
 def stream(model_id: str, messages: list[dict], template: dict, stop: threading.Event, tools: list | None = None,
@@ -216,6 +250,7 @@ def stream(model_id: str, messages: list[dict], template: dict, stop: threading.
         "max_tokens": settings.get()["max_tokens"],
         "stream": True,
         "chat_template_kwargs": template,
+        **sampling(settings.model(model_id) or {}),
     }
     if tools:
         body["tools"] = tools
@@ -225,6 +260,8 @@ def stream(model_id: str, messages: list[dict], template: dict, stop: threading.
         _servers[model_id]["busy"] += 1
         _servers[model_id]["used"] = time.time()
         url = _url("/v1/chat/completions", model_id)
+        if _servers[model_id].get("model"):
+            body["model"] = _servers[model_id]["model"]   # (mlx-vlm's server refuses a question without it)
     try:
         yield from _stream(url, body, stop, cut)
     finally:
@@ -234,37 +271,109 @@ def stream(model_id: str, messages: list[dict], template: dict, stop: threading.
 
 
 def _stream(url: str, body: dict, stop: threading.Event, cut):
+    """The model's answer as it's written. stop and cut() are checked every second, not only when a word arrives, so
+    the time limit and Stop work while the model is still reading its prompt (a long conversation can take it a
+    minute or more before its first word). The reading happens in a helper thread; giving up closes the connection.
+    Finish: the model's own reason, "stopped", "budget" (cut), or "lost" (the answer ended without the model saying
+    it had finished: its server stopped, e.g. Code AI was shut down)."""
+    import queue as queue_module
+
     request = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"})
+    lines: queue_module.Queue = queue_module.Queue()
+    held = {"response": None, "quit": False}
+
+    def read():
+        try:
+            response = urllib.request.urlopen(request, timeout=3600)
+        except urllib.error.HTTPError as err:
+            lines.put(("refused", err.read().decode(errors="replace")[:300]))
+            return
+        except (urllib.error.URLError, OSError) as err:
+            lines.put(("lost", str(err)))
+            return
+        held["response"] = response
+        try:
+            with response:
+                for raw in response:
+                    if held["quit"]:
+                        return
+                    lines.put(("line", raw))
+        except Exception as err:   # (closed under it when given up on: http.client can raise most anything then)
+            if not held["quit"]:
+                lines.put(("lost", str(err)))
+            return
+        lines.put(("end", None))
+
+    threading.Thread(target=read, daemon=True).start()
+
+    def give_up():
+        held["quit"] = True
+        try:
+            if held["response"] is not None:
+                held["response"].close()
+        except (OSError, ValueError):
+            pass
+
     split = _ThinkSplitter()
-    finish = None
-    try:
-        response = urllib.request.urlopen(request, timeout=3600)
-    except urllib.error.HTTPError as err:
-        raise ModelError(f"The model refused the question: {err.read().decode(errors='replace')[:300]}")
-    with response:
-        for raw in response:
+    finish, done = None, False
+    pending: dict[int, dict] = {}   # tool calls arriving in pieces (mlx-vlm: the name, then its arguments bit by bit)
+    while True:
+        try:
+            kind, item = lines.get(timeout=1)
+        except queue_module.Empty:
             if stop.is_set():
                 finish = "stopped"
                 break
             if cut():
                 finish = "budget"
                 break
-            line = raw.decode("utf-8", "replace").strip()
-            if not line.startswith("data:"):
-                continue
-            data = line[5:].strip()
-            if data == "[DONE]":
-                break
-            choice = (json.loads(data).get("choices") or [{}])[0]
-            delta = choice.get("delta") or {}
-            reasoning = delta.get("reasoning") or delta.get("reasoning_content")
-            if reasoning:
-                yield "thinking", reasoning
-            if delta.get("content"):
-                yield from split.feed(delta["content"])
-            for call in delta.get("tool_calls") or []:
-                yield "tool", call
-            finish = choice.get("finish_reason") or finish
+            continue
+        if kind == "refused":
+            raise ModelError(f"The model refused the question: {item}")
+        if kind == "lost":
+            finish = "lost"
+            break
+        if kind == "end":
+            break
+        if stop.is_set():
+            finish = "stopped"
+            break
+        if cut():
+            finish = "budget"
+            break
+        line = item.decode("utf-8", "replace").strip()
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if data == "[DONE]":
+            done = True
+            break
+        choice = (json.loads(data).get("choices") or [{}])[0]
+        delta = choice.get("delta") or {}
+        reasoning = delta.get("reasoning") or delta.get("reasoning_content")
+        if reasoning:
+            yield "thinking", reasoning
+        if delta.get("content"):
+            yield from split.feed(delta["content"])
+        for call in delta.get("tool_calls") or []:
+            # joined by index into whole calls, given out when the answer ends (mlx_lm sends each whole: the same)
+            n = call.get("index", len(pending))
+            fn = call.get("function") or {}
+            if n not in pending:
+                pending[n] = {"id": call.get("id") or f"call{n}", "type": "function",
+                              "function": {"name": fn.get("name") or "", "arguments": ""}}
+            whole = pending[n]["function"]
+            if fn.get("name") and not whole["name"]:
+                whole["name"] = fn["name"]
+            args = fn.get("arguments")
+            whole["arguments"] += args if isinstance(args, str) else json.dumps(args) if args else ""
+        finish = choice.get("finish_reason") or finish
+    give_up()
+    for n in sorted(pending):
+        if pending[n]["function"]["name"]:
+            yield "tool", pending[n]
+    if finish is None and not done:
+        finish = "lost"   # (it ended without a finish or [DONE]: the model's server went away mid-answer)
     yield "finish", finish or "stop"
 
 

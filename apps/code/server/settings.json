@@ -17,6 +17,8 @@
   "thinking_levels": {
     "on": {"label": "On: thinks first (better, slower)", "template": {"enable_thinking": true}, "where": "standard"},
     "long": {"label": "Long: thinks as long as it likes", "template": {"enable_thinking": true}, "where": "advanced"},
+    "deeper": {"label": "Deeper: up to 16,000 thinking tokens (about 15 minutes)", "template": {"enable_thinking": true}, "budget": 16000, "where": "advanced"},
+    "deep": {"label": "Deep: up to 8,000 thinking tokens (about 8 minutes)", "template": {"enable_thinking": true}, "budget": 8000, "where": "advanced"},
     "medium": {"label": "Medium: up to 4,000 thinking tokens (about 4 minutes)", "template": {"enable_thinking": true}, "budget": 4000, "where": "advanced"},
     "short": {"label": "Short: up to 1,000 thinking tokens (about a minute)", "template": {"enable_thinking": true}, "budget": 1000, "where": "advanced"},
     "off": {"label": "Off: answers straight away", "template": {"enable_thinking": false}, "where": "both"},
@@ -57,6 +59,8 @@
   "saved_dir": "saved",
   "_pipelines_dir": "The Pipelines tab's runs: bulk files chained, each step working on the one before's output.",
   "pipelines_dir": "pipeline-runs",
+  "_tasks_dir": "The Task queue tab's list of tasks (tasks.py): each its own question with its own settings, done one after another.",
+  "tasks_dir": "task-queue",
 
   "history_dir": "history",
   "logs_dir": "logs"

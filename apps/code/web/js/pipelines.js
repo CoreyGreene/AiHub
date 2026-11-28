@@ -84,7 +84,7 @@ async function loadLists() {
   }
 
   const bulks = $("bulk-saved-list");
-  bulks.innerHTML = savedBulk.length ? "" : `<p class="muted small">None yet: on the Bulk tab, open a bulk file and press Save to list.</p>`;
+  bulks.innerHTML = savedBulk.length ? "" : `<p class="muted small">None yet: on the Batch tab, open a batch file and press Save to list.</p>`;
   for (const b of savedBulk) {
     const el = document.createElement("div");
     el.className = "history-row saved-entry";
@@ -182,7 +182,7 @@ function newPipeline() {
 function openStepPick() {
   const list = $("step-pick-list");
   list.innerHTML = savedBulk.length ? "" :
-    `<p class="muted small">Nothing saved yet: on the Bulk tab, open a bulk file and press Save to list.</p>`;
+    `<p class="muted small">Nothing saved yet: on the Batch tab, open a batch file and press Save to list.</p>`;
   for (const b of savedBulk) {
     const row = document.createElement("button");
     row.type = "button";
@@ -249,7 +249,7 @@ function showThinking() {
   const m = models.find((x) => x.id === $("pipe-model").value);
   const sel = $("pipe-thinking");
   sel.innerHTML = "";
-  sel.add(new Option("Each bulk file's own", ""));
+  sel.add(new Option("Each batch file's own", ""));
   for (const t of m?.thinking || []) sel.add(new Option(t.label, t.id));
 }
 
@@ -284,7 +284,7 @@ async function loadForm() {
   models = m.models;
   const sel = $("pipe-model");
   sel.innerHTML = "";
-  sel.add(new Option("Each bulk file's own", ""));
+  sel.add(new Option("Each batch file's own", ""));
   for (const model of models) sel.add(new Option(model.name, model.id));
   showThinking();
   setFolder("input", localStorage.getItem("codeai-pipe-input") || "");

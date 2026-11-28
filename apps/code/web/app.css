@@ -83,8 +83,9 @@ h2 { margin: 0 0 12px; font-size: 1rem; color: var(--muted); font-weight: 600; }
 
 /* Create / Library tabs. */
 .tabs {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  display: flex;   /* one row however many tabs: it scrolls sideways if they don't fit */
+  overflow-x: auto;
+  scrollbar-width: none;
   margin-bottom: 16px;
   border-bottom: 1px solid var(--line);
 }
@@ -603,3 +604,113 @@ select.text-input { appearance: auto; }
 .pipe-run-steps .arrow { color: var(--muted); text-align: center; border: 0; padding: 0; }
 .saved-entry { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
 .saved-entry .history-open { flex: 1; min-width: 0; }
+
+/* Work in a new worktree (Ask): the switch under Work folder, and the folder it will make */
+.worktree-switch { margin: 12px 0 0; }
+.worktree-plan { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; padding: 10px 12px;
+  border-left: 3px solid var(--accent); border-radius: 8px; background: var(--surface-2, rgb(255 255 255 / 0.04)); }
+.worktree-plan .label { font-weight: 700; }
+.worktree-plan.problem { border-left-color: var(--danger, #ff8a80); }
+
+/* The 20-minute rule's plan, at the top of an answer: each step with how it's going */
+.plan-box { margin: 10px 0; padding: 12px 14px; border: 1px solid var(--accent); border-radius: 10px; }
+.plan-head { margin: 0; font-size: 1rem; }
+.plan-why { margin: 4px 0 8px; }
+.plan-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.plan-step { display: flex; gap: 10px; align-items: baseline; line-height: 1.35; overflow-wrap: anywhere; }
+.plan-mark { flex: none; width: 1.2em; text-align: center; font-weight: 700; }
+.plan-step.waiting { opacity: 0.6; }
+.plan-step.working { font-weight: 700; }
+.plan-step.working .plan-mark { color: var(--accent); }
+.plan-step.done .plan-mark { color: #6fd28a; }
+.plan-step.out-of-time .plan-mark, .plan-step.stopped .plan-mark { color: #ff8a80; }
+
+/* Ask's Time limit */
+.limit-row { display: flex; align-items: center; gap: 10px; }
+.limit-input { width: 6.5em; }
+
+/* The Task queue tab */
+.tasks-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.tasks-actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
+.tasks-actions > * { flex: 1 1 140px; }
+.task-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.task-row { display: grid; grid-template-columns: 1fr auto; gap: 6px 10px; padding: 10px 12px;
+  border: 1px solid var(--line); border-radius: 10px; }
+.task-row.is-running { border-color: var(--accent); }
+.task-row.is-done { opacity: 0.85; }
+.task-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; text-align: left; font: inherit;
+  color: inherit; background: none; border: 0; padding: 0; }
+button.task-main { cursor: pointer; }
+.task-title { font-weight: 700; overflow-wrap: anywhere; }
+.task-meta { overflow-wrap: anywhere; }
+.task-now { color: var(--accent); font-weight: 700; }
+.task-note { color: var(--muted); }
+.task-check.is-passed { color: var(--good, #4caf7a); }
+.task-check.is-failed { color: var(--bad, #e5534b); }
+.task-side { display: flex; align-items: flex-start; }
+.task-actions { grid-column: 1 / -1; display: flex; gap: 6px; flex-wrap: wrap; }
+.task-actions:empty { display: none; }
+.task-dialog { max-height: calc(100dvh - 24px); overflow-y: auto; }
+.task-dialog form { display: flex; flex-direction: column; gap: 10px; }
+.task-dialog-actions { display: flex; gap: 8px; }
+.task-dialog-actions .primary { flex: 1; }
+#task-remove.sure { border-color: #ff9b9b; color: #ff9b9b; }
+
+/* Task queue: the counts at the top, and the number on its tab */
+.tasks-counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(84px, 1fr)); gap: 8px; margin: 10px 0 4px; }
+.tasks-count { display: flex; flex-direction: column; align-items: center; padding: 8px 6px; border: 1px solid var(--line);
+  border-radius: 10px; }
+.tasks-count strong { font-size: 1.6rem; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.tasks-count span { font-size: 0.8rem; color: var(--muted); }
+.tasks-count.is-queued strong { color: var(--text); }
+.tasks-count.is-running { border-color: var(--accent); }
+.tasks-count.is-running strong { color: var(--accent); }
+.tasks-count.is-done strong { color: #8fdc9a; }
+.tasks-count.is-failed strong { color: #ff9b9b; }
+.tasks-count.is-stopped strong { color: #f2c57c; }
+.tab-badge { display: inline-block; min-width: 1.4em; padding: 0 6px; margin-left: 4px; border-radius: 999px;
+  background: var(--accent); color: #fff; font-size: 0.75rem; line-height: 1.4em; text-align: center; vertical-align: middle; }
+
+.tabs .tab { flex: 1 0 auto; padding: 0 8px; white-space: nowrap; display: flex; align-items: center;
+  justify-content: center; gap: 2px; }
+.tabs::-webkit-scrollbar { display: none; }
+@media (max-width: 420px) { .tabs .tab { padding: 0 4px; font-size: 0.9rem; } .tab-badge { margin-left: 2px; padding: 0 5px; } }
+
+/* A Task queue conversation's task, as JSON */
+.task-json { margin-bottom: 12px; }
+.task-json-text { margin: 8px 0; padding: 10px; max-height: 360px; overflow: auto; font: 0.8rem/1.45 ui-monospace, Menlo, monospace;
+  white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg, #111); border: 1px solid var(--line); border-radius: 8px; }
+
+/* The ticking clock on a live answer, and the Working now bar under the status line */
+.live-timer { font-variant-numeric: tabular-nums; color: var(--text); font-weight: 600; }
+.working-now { display: flex; align-items: center; gap: 8px; margin: 8px 0 0; padding: 8px 12px; border: 1px solid var(--accent);
+  border-radius: 10px; color: var(--text); text-decoration: none; font-size: 0.9rem; min-width: 0; }
+.working-now .wn-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: wn-pulse 1.4s infinite; }
+.working-now .wn-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.working-now .wn-clock { flex: none; font-variant-numeric: tabular-nums; font-weight: 700; }
+.working-now .wn-more { flex: none; color: var(--muted); }
+@keyframes wn-pulse { 50% { opacity: 0.3; } }
+@media (max-width: 520px) { .working-now { flex-wrap: wrap; } .working-now .wn-text { flex-basis: calc(100% - 20px); } }
+
+.working-now[hidden], .worktree-plan[hidden], .advanced-only[hidden] { display: none; }
+
+/* The spinner on the Ask button, from the moment it's pressed until the answer starts */
+.button-spinner { display: inline-block; width: 16px; height: 16px; margin-right: 8px; vertical-align: -3px; border-radius: 50%;
+  border: 2px solid rgb(255 255 255 / 0.35); border-top-color: #fff; animation: spin 0.8s linear infinite; }
+
+/* Split research and work: the research model's picker, and the Stories box's story details */
+.split-models { margin: 0 0 12px; padding: 10px 12px; border-left: 3px solid var(--accent); border-radius: 8px;
+  background: var(--surface-2, rgb(255 255 255 / 0.04)); }
+.split-models .field { margin-bottom: 8px; }
+.plan-step .plan-detail { display: block; margin-top: 2px; font-weight: 400; }
+.plan-step .plan-detail summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
+.plan-step .plan-detail p { margin: 4px 0 0; white-space: pre-wrap; font-size: 0.85rem; color: var(--muted); }
+.plan-step > span:last-child { min-width: 0; }
+
+/* The research model's picker with its Research prompt button, and the prompt's editor */
+.research-row { display: flex; gap: 8px; align-items: center; }
+.research-row select { flex: 1; min-width: 0; }
+.research-dialog { width: min(760px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow-y: auto; }
+.research-dialog textarea { width: 100%; min-height: 50vh; font: 0.85rem/1.45 ui-monospace, Menlo, monospace; }
+.plan-step.failed .plan-mark { color: #ff8a80; }
+.task-actions .button.sure, #tasks-clear.sure { border-color: #ff9b9b; color: #ff9b9b; }

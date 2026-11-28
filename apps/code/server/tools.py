@@ -355,13 +355,39 @@ def save_editor(raw: str, text: str, revision: str) -> dict:
     return {**editor_file(raw), "syntax_error": syntax.check(file)}
 
 
+NUMBERED = re.compile(r"^ *\d+  ")   # read_file's line numbers ("  223  text"), which models copy into what they write
+
+
+def _unnumber(text: str) -> tuple[str, bool]:
+    """Text with read_file's line numbers taken off, when every line that has anything on it starts with one."""
+    lines = (text or "").split("\n")
+    filled = [l for l in lines if l.strip()]
+    if not filled or not all(NUMBERED.match(l) for l in filled):
+        return text, False
+    return "\n".join(NUMBERED.sub("", l, count=1) for l in lines), True
+
+
+SHRINK_GUARD = 30   # an existing file this long or longer isn't replaced by one under half its length (write_file)
+
+
 def write_file(path: str, content: str, changes: Changes, runnable: bool = False) -> tuple[str, str]:
     file = _resolve(path, new_ok=True)
     _check_writable(file)
     if len(content.encode()) > MAX_WRITE:
         raise ToolError("That's too big to write in one go (1 MB at most).")
+    content, numbered = _unnumber(content)
+    if file.is_file() and _is_text(file):
+        # the guard (2026-11-28: a model replaced a 261-line file with the 3 lines it meant to change)
+        old = len(file.read_text(encoding="utf-8", errors="replace").splitlines())
+        new = len(content.splitlines())
+        if old >= SHRINK_GUARD and new < old / 2:
+            raise ToolError(f"Not written: write_file replaces the WHOLE file, and {file.name} has {old} lines; you "
+                            f"gave {new}. To change part of a file use replace_in_file (old_text copied exactly "
+                            "from the file, without read_file's line numbers). Only use write_file with the whole "
+                            "new file.")
     what = changes.write(file, content, runnable in (True, "true", "True", 1))
-    return f"Wrote {file} ({what}).", f"wrote it ({what})"
+    note = " (read_file's line numbers taken off)" if numbered else ""
+    return f"Wrote {file} ({what}){note}.", f"wrote it ({what})"
 
 
 def make_runnable(path: str, changes: Changes) -> tuple[str, str]:
@@ -376,26 +402,64 @@ def replace_in_file(path: str, old_text: str, new_text: str, changes: Changes) -
     file = _resolve(path)
     _check_writable(file)
     text = file.read_text(encoding="utf-8")
+    old_text, numbered = _unnumber(old_text)
+    if numbered:
+        new_text, _ = _unnumber(new_text)
     count = text.count(old_text) if old_text else 0
+    if count == 0 and old_text.strip() and "\n" in old_text.strip():
+        # several lines, right but for spaces (indent, ends of lines): if exactly one place in the file matches them
+        # that way, change it there, shifting new_text's indent to the file's
+        lines, want = text.split("\n"), [l.strip() for l in old_text.strip("\n").split("\n")]
+        hits = [n for n in range(len(lines) - len(want) + 1)
+                if all(lines[n + k].strip() == w for k, w in enumerate(want))]
+        if len(hits) == 1:
+            n = hits[0]
+            first_old = next(l for l in old_text.strip("\n").split("\n"))
+            shift = len(lines[n]) - len(lines[n].lstrip()) - (len(first_old) - len(first_old.lstrip()))
+            new_lines = [(" " * shift + l if shift > 0 and l.strip() else l[-shift:] if shift < 0 and
+                          l[:-shift].strip() == "" else l) for l in new_text.strip("\n").split("\n")]
+            lines[n:n + len(want)] = new_lines
+            what = changes.write(file, "\n".join(lines))
+            return (f"Changed {file} lines {n + 1}-{n + len(want)} ({what}). Your old_text's spaces were off, so it "
+                    "was matched line by line.", f"changed lines {n + 1}-{n + len(want)} ({what})")
     if count == 0 and old_text.strip() and "\n" not in old_text.strip():
         # one line, right but for the spaces at its start or end (models often get an indent wrong): if exactly one
         # line of the file matches it that way, change that line, keeping the file's own indent
         lines = text.split("\n")
         hits = [n for n, line in enumerate(lines) if line.strip() == old_text.strip()]
-        if len(hits) == 1 and "\n" not in new_text.strip():
+        if len(hits) == 1:
+            # new_text one line or several (2026-11-28: a two-line replacement sent with 6 spaces for the file's 4
+            # failed 12 times): its lines shifted by the difference, so they sit at the file's indent
             line = lines[hits[0]]
-            lines[hits[0]] = line[: len(line) - len(line.lstrip())] + new_text.strip()
+            have = len(line) - len(line.lstrip())
+            sent = old_text.strip("\n")
+            shift = have - (len(sent) - len(sent.lstrip()))
+            new_lines = []
+            for l in new_text.strip("\n").split("\n"):
+                if shift > 0 and l.strip():
+                    l = " " * shift + l
+                elif shift < 0 and l[:-shift].strip() == "":
+                    l = l[-shift:]
+                new_lines.append(l)
+            if len(new_lines) == 1:
+                new_lines = [line[:have] + new_lines[0].strip()]
+            lines[hits[0]:hits[0] + 1] = new_lines
             what = changes.write(file, "\n".join(lines))
-            return (f"Changed {file} line {hits[0] + 1} ({what}). Your old_text's indent was off, so the line kept "
-                    "the file's own indent.", f"changed line {hits[0] + 1} ({what}; indent kept)")
+            return (f"Changed {file} line {hits[0] + 1} ({what}). Your old_text's indent was off, so it was matched "
+                    "by its text and your new lines were put at the file's indent.",
+                    f"changed line {hits[0] + 1} ({what}; indent kept)")
     if count == 0:
-        close = difflib.get_close_matches(old_text.strip(), [l.strip() for l in text.splitlines()], n=1, cutoff=0.6)
+        first = next((l.strip() for l in old_text.split("\n") if l.strip()), "")
+        file_lines = text.splitlines()
+        close = difflib.get_close_matches(first, [l.strip() for l in file_lines], n=1, cutoff=0.6)
         hint = ""
         if close:
-            n = next(i for i, l in enumerate(text.splitlines(), 1) if l.strip() == close[0])
-            hint = f" The closest line is line {n}, exactly: {text.splitlines()[n - 1]!r}"
+            n = next(i for i, l in enumerate(file_lines, 1) if l.strip() == close[0])
+            around = "\n".join(f"{k:>5}  {file_lines[k - 1]}" for k in range(max(1, n - 3), min(len(file_lines), n + 3) + 1))
+            hint = (f" The closest is near line {n}; the file there (line numbers are read_file's, not part of the "
+                    f"file):\n{around}\n")
         raise ToolError(f"old_text isn't in {file} exactly as given (spaces and line breaks count).{hint} "
-                        "Copy it exactly from the file.")
+                        "Copy old_text exactly from the file, without the line numbers.")
     if count > 1:
         raise ToolError(f"old_text is in {file} {count} times: include more lines around it so it's only once.")
     what = changes.write(file, text.replace(old_text, new_text, 1))
@@ -473,7 +537,8 @@ COMMAND_DEFINITION = _tool(
     "run tests, build it. It runs in a sandbox: it can change files only in the work folder, can't delete or move "
     "your files (only build and cache folders), has no internet, and can't use git. You get its output back.",
     {"command": {"type": "string", "description": "The command, e.g. python3 src/app.py"},
-     "timeout": {"type": "integer", "description": "Seconds before it's stopped (default 300)"}}, ["command"])
+     "timeout": {"type": "integer", "description": "Seconds before it's stopped (default 300; builds and tests "
+                 "900; an hour at most)"}}, ["command"])
 
 
 def run_command(command: str, timeout: int = checks.DEFAULT_TIMEOUT) -> tuple[str, str]:
@@ -482,7 +547,8 @@ def run_command(command: str, timeout: int = checks.DEFAULT_TIMEOUT) -> tuple[st
     if len(work) != 1:
         raise ToolError("Commands need a work folder (pick one on the page).")
     try:
-        return checks.run_command(work[0]["path"], command, max(5, min(int(timeout or 300), 1800)))
+        # (5 s to an hour: whatever it asks, a stuck command can't hold the question up for longer)
+        return checks.run_command(work[0]["path"], command, max(5, min(int(timeout or 300), checks.MOST_SECONDS)))
     except checks.CheckError as err:
         raise ToolError(str(err))
 
@@ -499,7 +565,7 @@ _ALIASES = {"folder": "path", "dir": "path", "directory": "path", "file": "path"
 
 
 def run(name: str, arguments: str, changes: Changes | None = None, can_run: bool = False,
-        open_editor=None) -> tuple[str, str, bool]:
+        open_editor=None, can_build: bool = True) -> tuple[str, str, bool]:
     """Run a tool the model asked for: (result for the model, a short summary for the page, ok). changes: this
     answer's Changes when it may change files, else None. can_run: it may run commands (run_command)."""
     try:
@@ -513,6 +579,10 @@ def run(name: str, arguments: str, changes: Changes | None = None, can_run: bool
             allowed["open_editor"] = open_file
         if name == "run_command" and not can_run:
             raise ToolError("Running commands is switched off for this question.")
+        if not can_build and (name == "run_check" or (name == "run_command" and checks.BUILDING.search(
+                str(args.get("command") or args.get("cmd") or "")))):
+            raise ToolError("Building and running tests is switched off for this question: the user will build and "
+                            "check it. Finish with what you changed instead.")
         if name in _EDIT and not changes:
             raise ToolError("Changing files is switched off for this question: say what you would change instead.")
         if name not in allowed:
@@ -548,19 +618,25 @@ def _with_syntax(raw: str, text: str, summary: str) -> tuple[str, str]:
             f"{summary}; syntax broken")
 
 
-def instructions(can_edit: bool = False, work_folder: str = "", can_run: bool = False) -> str:
+def instructions(can_edit: bool = False, work_folder: str = "", can_run: bool = False, can_build: bool = True) -> str:
     """What the model is told about itself and the folders, at the start of every question. work_folder: the
     conversation's one folder (its tools see only that one; the page's Work folder)."""
     allowed = "\n".join(f"- {f['name']}: {f['path']}" for f in folders()) or "- (none)"
     if work_folder:
         allowed = (f"- {work_folder} (your work folder: you can't see or change anything outside it; give paths "
                    "relative to it, like src/main.py)")
-        if can_run:
+        if can_run and not can_build:   # (Build and test to check its work: off)
+            allowed += ("\nYou can run shell commands in it with run_command, but don't build the project or run its "
+                        "tests for this question: the user will build and check it. Builds and test runs are "
+                        "switched off.")
+        elif can_run:
             allowed += ("\nYou can run shell commands in it with run_command, to test your work: run what you wrote, "
                         "run its tests, build it. After changing files, run something that shows they work, and fix "
                         "what fails before you finish. Commands can't delete or move your files, reach the internet "
-                        "or use git.")
-        listed = checks.for_folder(work_folder)
+                        "or use git. Builds: use all the computer's cores (e.g. cmake --build build -j "
+                        f"{os.cpu_count() or 8}) and build only what you need (--target NAME) when you can; time spent "
+                        "running commands doesn't count against your time limit.")
+        listed = checks.for_folder(work_folder) if can_build else []
         if listed:
             allowed += ("\nChecks you can run here with run_check (to test your work; run one after changing files "
                         "and fix what it reports before you finish):\n" + "\n".join(

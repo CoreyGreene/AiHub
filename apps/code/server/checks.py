@@ -26,6 +26,9 @@ from . import settings
 GIT_WORD = re.compile(r"(^|[^A-Za-z0-9_.-])git([^A-Za-z0-9_]|$)")
 MAX_OUTPUT = 8000          # characters of output the model sees (the end, where the errors usually are)
 DEFAULT_TIMEOUT = 300      # seconds
+BUILD_TIMEOUT = 900        # ...for a build or tests (cmake, ctest, make...): a fresh build takes minutes
+MOST_SECONDS = 3600        # any command, check or build: an hour at most (a stuck one is stopped)
+BUILDING = re.compile(r"(^|[\s;&|(])(cmake|ctest|make|ninja|xcodebuild|cargo|swift +build|swift +test|npm +run +build)\b")
 
 
 class CheckError(Exception):
@@ -36,14 +39,26 @@ def _key(folder) -> str:
     return str(Path(folder).expanduser().resolve())
 
 
+def _main_repo(folder: str) -> str:
+    """A git worktree's main repo folder (its checks are the worktree's too), or "" when it isn't one."""
+    try:
+        p = subprocess.run(["git", "-C", folder, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                           capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    common = p.stdout.strip()
+    return str(Path(common).parent) if p.returncode == 0 and common.endswith("/.git") else ""
+
+
 def for_folder(folder: str) -> list[dict]:
-    """The checks set for this folder: [{name, command, about, timeout}] (none with git in them)."""
+    """The checks set for this folder (or, for a worktree of a repo that has some, the repo's): [{name, command,
+    about, timeout}] (none with git in them)."""
     if not folder:
         return []
-    want = _key(folder)
-    for path, checks in (settings.get().get("checks") or {}).items():
-        if _key(path) == want:
-            return [c for c in checks if c.get("name") and c.get("command") and not GIT_WORD.search(c["command"])]
+    for want in (_key(folder), _main_repo(_key(folder))):
+        for path, checks in (settings.get().get("checks") or {}).items():
+            if want and _key(path) == want:
+                return [c for c in checks if c.get("name") and c.get("command") and not GIT_WORD.search(c["command"])]
     return []
 
 
@@ -83,15 +98,55 @@ def _profile(work: Path) -> str:
 """
 
 
+def find(work: str, name: str) -> dict | None:
+    """The check called name, or one whose "pattern" (a regex) the name matches, its {name} filled in: a project's
+    tests by name (2026-11-28: the model asked for a test by its name and got "no check called that").
+        {"name": "<any>Test", "pattern": "^[A-Za-z0-9]+Test$", "command": "... --target {name} && ./build/tests/{name}"}"""
+    name = (name or "").strip()
+    listed = for_folder(work)
+    found = next((c for c in listed if c["name"].lower() == name.lower()), None)
+    if found:
+        return found
+    for c in listed:
+        if c.get("pattern") and re.fullmatch(c["pattern"], name) and re.fullmatch(r"[\w.\-]+", name):
+            return {**c, "name": name, "command": c["command"].replace("{name}", name)}
+    return None
+
+
+def named_in(work: str, text: str) -> list[str]:
+    """The checks text names (a task's "Done when" line): "build" when it says build, then each test it names."""
+    out = []
+    for c in for_folder(work):
+        if c.get("pattern"):
+            out += [w for w in re.findall(r"[\w.\-]+", text) if re.fullmatch(c["pattern"], w) and w not in out]
+        elif re.search(rf"\b{re.escape(c['name'])}\b", text, re.I) and c["name"] not in out:
+            out.append(c["name"])
+    return out
+
+
 def run(work: str, name: str) -> tuple[str, str]:
     """Run the check called name in the work folder. Returns (output for the model, a short summary)."""
-    found = next((c for c in for_folder(work) if c["name"].lower() == (name or "").strip().lower()), None)
+    found = find(work, name)
     if found is None:
         names = ", ".join(c["name"] for c in for_folder(work)) or "none"
         raise CheckError(f"There's no check called {name!r} here. The checks: {names}.")
-    passed, output = _sandboxed(Path(work).resolve(), found["command"], int(found.get("timeout") or DEFAULT_TIMEOUT))
+    waited = ""
+    if BUILDING.search(found["command"]):
+        from . import worktrees   # (a new worktree's background build: wait for it, not race it)
+        waited = worktrees.wait_prebuild(work)
+    passed, output = _sandboxed(Path(work).resolve(), found["command"],
+                                min(int(found.get("timeout") or DEFAULT_TIMEOUT), MOST_SECONDS))
     head = f"Check {found['name']} ({found['command']}): {'passed' if passed else 'FAILED'}."
-    return f"{head}\n{output}", f"{found['name']}: {'passed' if passed else 'failed'}"
+    return f"{waited}{head}\n{output}", f"{found['name']}: {'passed' if passed else 'failed'}"
+
+
+def passes(work: str, name: str) -> tuple[bool, str]:
+    """Run a check, for Code AI itself (the final check): (passed, output)."""
+    try:
+        output, summary = run(work, name)
+    except CheckError as err:
+        return False, str(err)
+    return summary.endswith("passed"), output
 
 
 def run_command(work: str, command: str, timeout: int = DEFAULT_TIMEOUT) -> tuple[str, str]:
@@ -102,7 +157,14 @@ def run_command(work: str, command: str, timeout: int = DEFAULT_TIMEOUT) -> tupl
         raise CheckError("Give the command to run.")
     if GIT_WORD.search(command):
         raise CheckError("Git isn't allowed: the user does everything with Git themselves.")
+    waited = ""
+    if BUILDING.search(command):
+        if timeout <= DEFAULT_TIMEOUT:
+            timeout = BUILD_TIMEOUT   # (a build or tests: longer; the time limit doesn't count it either)
+        from . import worktrees   # (a new worktree's background build: this one waits for it, not races it)
+        waited = worktrees.wait_prebuild(work)
     passed, output = _sandboxed(Path(work).resolve(), command, timeout)
+    output = waited + output
     short = command if len(command) <= 60 else command[:57] + "..."
     return (f"$ {command}\n{'(it worked)' if passed else '(it failed)'}\n{output}",
             f"{short}: {'worked' if passed else 'failed'}")

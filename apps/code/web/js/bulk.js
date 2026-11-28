@@ -1,4 +1,4 @@
-// The Bulk tab: start a run (a bulk file's prompt over its list of items, each asked with a fresh memory) and watch it. #bulk shows
+// The Batch tab (called bulk inside): start a run (a bulk file's prompt over its list of items, each asked with a fresh memory) and watch it. #bulk shows
 // the form and the runs; #bulk/<run> shows one run, item by item, while it goes.
 
 import { render } from "./markdown.js";
@@ -88,7 +88,7 @@ function readFile(fill = false) {
     return null;
   }
   if (!data || Array.isArray(data) || typeof data !== "object") {
-    itemsNote.textContent = 'A bulk file is an object: {"prompt": "...", "items": [...]}.';
+    itemsNote.textContent = 'A batch file is an object: {"prompt": "...", "items": [...]}.';
     return null;
   }
   const items = data.items;
@@ -194,7 +194,7 @@ $("bulk-saved").addEventListener("change", async (event) => {
 $("bulk-save").addEventListener("click", async () => {
   const note = $("bulk-save-note");
   const data = readFile();
-  if (data === null) return (note.textContent = "Open, paste or write a bulk file first.");
+  if (data === null) return (note.textContent = "Open, paste or write a batch file first.");
   const name = data.name || fileName;
   if (!name) return (note.textContent = 'Give it a name first: "name": "..." at the top of the file.');
   const res = await fetch("api/saved/bulk", {
@@ -227,7 +227,7 @@ form.addEventListener("submit", async (event) => {
   event.preventDefault();
   showError("");
   const data = readFile();
-  if (data === null) return showError(itemsBox.value.trim() ? itemsNote.textContent : "Add a bulk file first.");
+  if (data === null) return showError(itemsBox.value.trim() ? itemsNote.textContent : "Add a batch file first.");
   if (!folderInput.value.trim()) return showError("Pick the folder it works in.");
   const button = $("bulk-start");
   button.disabled = true;

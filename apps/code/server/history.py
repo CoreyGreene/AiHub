@@ -64,6 +64,15 @@ def add(conv_id: str, message: dict) -> None:
         _save(conv)
 
 
+def set_field(conv_id: str, key: str, value) -> None:
+    """Keep something about the whole conversation (e.g. "task": the Task queue item it came from)."""
+    with _lock:
+        path = _path(conv_id)
+        conv = json.loads(path.read_text(encoding="utf-8"))
+        conv[key] = value
+        _save(conv)
+
+
 def update_message(conv_id: str, index: int, **changes) -> dict:
     """Change one saved message (e.g. mark an answer's file changes undone); returns it."""
     with _lock:
@@ -87,6 +96,7 @@ def listing() -> list[dict]:
                 "id": conv["id"], "title": conv["title"], "model": conv["model"],
                 "created": conv["created"], "updated": conv["updated"],
                 "questions": sum(1 for m in conv["messages"] if m["role"] == "user"),
+                "task": bool(conv.get("task")),
             })
     return sorted(out, key=lambda c: c["updated"], reverse=True)
 
