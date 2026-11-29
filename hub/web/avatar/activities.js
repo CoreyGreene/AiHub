@@ -195,6 +195,7 @@ export class Activities {
       lift = Math.max(lift, clear - (spot ? bone.localToWorld(p.copy(spot)) : bone.getWorldPosition(p)).y);
     }
     lift = Number.isFinite(lift) ? lift : 0;
+    lift += Math.max(0, Math.min(0.4, Number(full.up) || 0));  // in the air (a jump)
     const hand = {};  // where her hands are (her knuckles), on the floor: metres, her terms
     for (const side of Object.keys(SIDES)) {
       const b = this.bones[side + "HandMiddle1"] || this.bones[side + "Hand"];

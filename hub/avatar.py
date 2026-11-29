@@ -137,8 +137,10 @@ def check_move(move) -> dict:
                 pose[part] = [max(-lim, min(lim, _num(c, where))) for c in v]
             elif part in FINGERS:
                 pose[part] = max(0.0, min(1.0, _num(v, where)))
+            elif part == "up":
+                pose[part] = max(0.0, min(0.4, _num(v, where)))
             else:
-                raise ValueError(f"{where}: there's no part called {part}. Parts: " + ", ".join(sorted(LIMBS | TURNS | FINGERS)))
+                raise ValueError(f"{where}: there's no part called {part}. Parts: " + ", ".join(sorted(LIMBS | TURNS | FINGERS | {"up"})))
         good.append({"t": t, "pose": pose})
     out["keys"] = sorted(good, key=lambda k: k["t"])
     sway = move.get("sway") or []

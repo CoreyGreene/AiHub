@@ -39,6 +39,7 @@ Keep each under about 40; the spine is three bones, so a big lean is spread acro
 Fingers: `fingers` (both hands), `LeftFingers`, `RightFingers`: 0 open to 1 a fist.
 
 Her feet, seat or knees are put on the floor for you (she sits if her legs point forward).
+To jump, give a pose `up`: metres off the floor (0.05 to 0.1 is a hop), between poses on the floor.
 
 ## Her body, standing (what a pose starts from)
 

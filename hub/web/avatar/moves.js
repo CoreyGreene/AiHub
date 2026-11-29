@@ -27,6 +27,7 @@
 //   Hips, Spine, Spine1, Spine2, Neck, Head: [bend, turn, tilt] in degrees: bend forward, turn to her left,
 //     tilt to her left (negative: back, right, right). Legs and arms keep pointing where the pose says.
 //   fingers (or LeftFingers, RightFingers): 0 open ... 1 a fist
+//   up: metres off the floor, her feet and all (a jump: 0.05 to 0.1 is a hop)
 
 export const STAND = {
   pose: { Arms: [0.15, -1, 0.02], ForeArms: [0.06, -1, 0.2], fingers: 0.32 },
