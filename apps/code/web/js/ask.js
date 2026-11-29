@@ -283,6 +283,7 @@ export function stepText(s) {
   if (s.tool === "search") return `Searched ${where} for "${a.pattern}"`;
   if (s.tool === "finder") return `Asked the project's index before starting`;
   if (s.tool === "loop") return `Caught going round in circles`;
+  if (s.tool === "loop_check") return `Second opinion on a repeated thought`;
   if (s.tool === "budget") return `Thinking budget`;
   if (s.tool === "retry") return `Tried a turn again`;
   if (s.tool === "finder_search") return `Asked the project's index "${a.question || a.query || ""}"`;

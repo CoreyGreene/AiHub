@@ -239,7 +239,7 @@ anything they need to know."""
 def _answer(job_id: str, job: dict):
     if job.get("research_model"):   # (Split research and work: the research model first)
         _update(job_id, model=job["research_model"])
-    models.ensure(job["model"], on_stage=lambda stage: _update(job_id, status=stage))
+    models.ensure(job["model"], on_stage=lambda stage: _update(job_id, status=stage), queue=True)
     if job["stop"].is_set():
         _update(job_id, status="stopped", message="Stopped before it started.")
         return
@@ -866,7 +866,7 @@ def _split(job_id, job, instructions, definitions, state, has_editor, question) 
     _say(job_id, f"\n\n---\n**Work ({names[work_model]}): {len(stories)} stor{'y' if len(stories) == 1 else 'ies'}, "
                  "in order.**\n")
     _update(job_id, model=work_model)
-    models.ensure(work_model, on_stage=lambda stage: _update(job_id, status=stage))
+    models.ensure(work_model, on_stage=lambda stage: _update(job_id, status=stage), queue=True)
     m = settings.model(work_model) or {}
     titles = "\n".join(f"{n}. {x['title']}" for n, x in enumerate(stories, 1))
     done = [f"Story {k}: {(resume.get('notes') or {}).get(str(k)) or '(done in an earlier run)'}"
@@ -1049,7 +1049,7 @@ def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline) ->
     until = [deadline]    # the deadline, moved on by the time its commands take (a build doesn't count, 2026-11-28)
     seen = set()          # the looking calls made in this conversation, since its last change (the search breaker)
     lines = {}            # its thinking's lines, counted (the repeat detector)
-    loop = {"caught": False, "buffer": "", "turn": ""}
+    loop = {"caught": False, "buffer": "", "turn": "", "steps_began": len(job["steps"])}
     skips = {"row": 0, "rest": False, "why": ""}   # repeats skipped in a row; 3: its next turn has no tools
     failed = {}   # failed changes (the same edit sent again, 2026-11-28: one failed 12 times): their count
     most = job.get("max_steps") or settings.get()["max_steps"]  # a bulk task can allow fewer
@@ -1062,7 +1062,7 @@ def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline) ->
         calls, said, first, latest = [], "", 0.0, 0.0
         # the last step has no tools, so it must answer with what it found
         budget = state["budget"]
-        loop.update(caught=False, buffer="", turn="")
+        loop.update(caught=False, buffer="", turn="", fence=False, suspect=None)
         cut = lambda: loop["caught"] or (budget and state["thought"] >= budget) or time.time() > until[0]
         for kind, piece in models.stream(job["model"], messages, state["template"], job["stop"],
                                          None if last else definitions, cut):
@@ -1093,6 +1093,12 @@ def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline) ->
                 job["seconds"] = round(now - state["started"], 1)
                 spent = state["writing"] + now - first
                 job["per_second"] = round(state["count"] / spent, 1) if spent > 0 else 0
+            if loop.get("suspect"):
+                # a line over and over: a second opinion (it's waiting meanwhile, so the clock and its speed
+                # leave that time out)
+                took = _second_opinion(job_id, job, loop, lines)
+                first += took
+                until[0] += took
         state["writing"] += latest - first
         if finish == "budget" and time.time() > until[0]:
             return "time"
@@ -1106,7 +1112,7 @@ def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline) ->
                 state["template"] = settings.template(m, "off")
             notes = loop["turn"].strip()[-3000:]
             messages.append({"role": "user", "content": (
-                "(You're going round in circles: you've thought the same thing three times. Your thinking just now, "
+                "(You're going round in circles: you've thought the same thing over and over. Your thinking just now, "
                 "as notes:)\n\n" + notes + "\n\n(Stop going over it. From what you already know, decide and act now: "
                 "make the change with your tools, or answer." + (" Don't think any more." if again else "") + ")")})
             lines.clear()
@@ -1236,20 +1242,146 @@ LOOKING = {"list_files", "find_files", "read_file", "search", "finder_search"}
 CHANGING = {"write_file", "replace_in_file", "make_runnable"}
 LOOP_LINE = 40     # a thought this long or longer counts (shorter ones, "Let's see.", repeat naturally)
 LOOP_TIMES = 3     # the same thought this many times: going round in circles
+LOOP_TIMES_CODE = 5   # a quoted line of code this many times (it comes back while it's worked on, so later)
+LOOP_RECENT = 12_000   # characters of its latest thinking kept for the second opinion (about 3,000 tokens)
+NUMBERED = re.compile(r"^\s*\d+(\s{2,}|\t|[:|]\s)")   # a file's line quoted with its number ("88    bool fired")
+CODE_MARKS = re.compile(r"[;{}]|&&|\|\||==|!=|<=|>=|->|::|\+\+|\+=|-=|\s=\s|^\s*(//|#|return\b)")
+
+
+def _code_like(line: str) -> bool:
+    """A quoted line of code, not a thought (2026-11-29: Gemma quoted the test's line 88 six times while working on
+    it, and was taken for going round in circles). Code in `backticks` inside a sentence is part of the sentence."""
+    if NUMBERED.match(line):
+        return True
+    prose = re.sub(r"`[^`]*`", " ", line)
+    if CODE_MARKS.search(prose):
+        return True
+    letters = sum(c.isalpha() or c.isspace() for c in prose)
+    return bool(prose.strip()) and letters / len(prose) < 0.75
 
 
 def _watch_loop(loop: dict, lines: dict, piece: str) -> None:
-    """The repeat detector: count its thinking's lines (lower case, without punctuation); one reaching LOOP_TIMES
-    marks the turn as caught, and cut() stops it."""
+    """The repeat detector: count its thinking's lines (lower case, without punctuation). A thought reaching
+    LOOP_TIMES, or a quoted line of code (in ``` blocks, numbered, or code-like) reaching LOOP_TIMES_CODE, is a
+    suspect: _second_opinion() then decides whether it's going round in circles (caught: cut() stops it) or getting
+    somewhere (that line is cleared)."""
     loop["turn"] += piece
     loop["buffer"] += piece
+    loop["recent"] = (loop.get("recent", "") + piece)[-LOOP_RECENT:]
     while "\n" in loop["buffer"]:
         line, loop["buffer"] = loop["buffer"].split("\n", 1)
+        if line.strip().startswith("```"):
+            loop["fence"] = not loop.get("fence")
+            continue
+        code = loop.get("fence") or _code_like(line)
         norm = " ".join(re.findall(r"[a-z0-9]+", line.lower()))
-        if len(norm) >= LOOP_LINE:
+        if code:   # (counted apart: the same line as prose and quoted isn't one thought three times)
+            norm = "code: " + re.sub(r"^\d+ ", "", norm)
+        if len(norm) >= LOOP_LINE and norm not in loop.setdefault("cleared", set()):
             lines[norm] = lines.get(norm, 0) + 1
-            if lines[norm] >= LOOP_TIMES:
-                loop["caught"] = True
+            if lines[norm] >= (LOOP_TIMES_CODE if code else LOOP_TIMES) and not loop.get("suspect"):
+                loop["suspect"] = (norm, line.strip())
+
+
+def _loop_question(line: str, prompt: str, recent: str, steps: list[dict]) -> str:
+    """What the second opinion is asked. Its thinking runs over several turns, with tools used in between (that
+    list is there too): without it, a model that starts each turn by saying the task again looked like circles
+    to the judge (2026-11-29, past runs: 18 of 23 called loops, most of them runs that went fine)."""
+    done = "\n".join(f"- {s.get('tool')} {json.dumps(s.get('arguments') or {})[:150]}: "
+                     f"{str(s.get('summary', ''))[:150]}" for s in steps[-20:]) or "- (none yet)"
+    return (
+        "Another AI model is working on a coding task. While thinking, it has written this line again and "
+        f"again:\n\n> {line[:400]}\n\nIts task (the start):\n\n{prompt[:1500]}\n\n"
+        f"What it has done with its tools so far (the latest last):\n\n{done}\n\n"
+        f"The end of its thinking so far:\n\n<thinking>\n{recent}\n</thinking>\n\n"
+        "Its thinking runs over several turns: between them it uses its tools (the list above) and sees what "
+        "they give. Saying the task again at the start of a turn, or quoting the same code while working on it, "
+        "is normal.\n\nIs it going round in circles (the same reasoning again and again with nothing new: no "
+        "new facts, no new files or lines looked at, no decision coming), or making progress (each pass adds "
+        "something: a new fact, a narrower cause, a new file looked at, a step towards a decision or a "
+        "change)?\n\nAnswer with one word: LOOP or PROGRESS.")
+
+
+LOOP_OPINIONS = 4   # second opinions in one conversation at most; after that the line count decides alone
+
+
+def _second_opinion(job_id: str, job: dict, loop: dict, lines: dict) -> float:
+    """A line of its thinking kept coming up (see _watch_loop): is it going round in circles? The line count alone
+    took a model working hard on one line of code for a loop (2026-11-29), so a second model (settings' loop_judge, a
+    quick one) reads its latest thinking and says LOOP or PROGRESS. Only when that model is loaded already or fits beside the
+    working one with headroom_gb free: else (or when it's off, the same model, used up, or gives no clear answer)
+    the line count decides, as before. LOOP: caught (cut() stops it). PROGRESS: the line is cleared and it goes on.
+    Returns the seconds it took."""
+    began = time.time()
+    norm, line = loop.pop("suspect")
+    loop["suspect"] = None
+    judge = settings.get().get("loop_judge") or ""
+    jm = settings.model(judge) if judge else None
+    verdict, why = "loop", ""
+    if not judge:
+        why = "no second opinion set"
+    elif jm is None:
+        why = f"there's no model '{judge}' for a second opinion"
+    elif judge == job["model"]:
+        why = "the second-opinion model is the one working"
+    elif loop.get("opinions", 0) >= LOOP_OPINIONS:
+        why = f"{LOOP_OPINIONS} second opinions already in this conversation"
+    elif not models.beside(judge):
+        why = f"no room to load {jm['name']} beside it"
+    else:
+        loop["opinions"] = loop.get("opinions", 0) + 1
+        _update(job_id, message=f"A thought kept coming up: asking {jm['name']} whether it's going round in "
+                                "circles...")
+        question = _loop_question(line, job["prompt"], loop.get("recent", ""),
+                                  job["steps"][loop.get("steps_began", 0):])
+        # (a short think first: with none it all but guessed, on past runs: the same kind of run called both ways)
+        level = settings.get().get("loop_judge_thinking") or "off"
+        most = settings.budget(jm, level) or 1000
+        ends = time.time() + 120
+
+        def ask(messages, thinking):
+            out = {"text": "", "notes": "", "thought": 0}
+            for kind, piece in models.stream(judge, messages, settings.template(jm, thinking), job["stop"], None,
+                                             lambda: time.time() > ends or len(out["text"]) > 300
+                                             or out["thought"] > most):
+                if kind == "answer":
+                    out["text"] += piece
+                elif kind == "thinking":
+                    out["notes"] += piece
+                    out["thought"] += 1
+                elif kind == "finish":
+                    break
+            return out, re.findall(r"\b(LOOP|PROGRESS)\b", out["text"].upper())
+
+        try:
+            first, words = ask([{"role": "user", "content": question}], level)
+            if not words and first["thought"] > most and time.time() < ends:
+                # its thinking ran out before it answered (past runs: 8 in 23): its notes, and the word now
+                _, words = ask([{"role": "user", "content": question + "\n\n(Your thinking so far, as notes:)\n\n"
+                                 + first["notes"][-6000:] + "\n\n(Now answer with one word, LOOP or PROGRESS.)"}],
+                               "off")
+            if words:
+                verdict = words[0].lower()
+                said = "it is going round in circles" if verdict == "loop" else "it is making progress"
+                why = f"{jm['name']} says {said}"
+            else:
+                why = f"{jm['name']} gave no clear answer"
+        except models.ModelError as err:
+            why = f"{jm['name']} couldn't answer ({err})"
+    if verdict == "progress":
+        loop["cleared"].add(norm)
+        lines.pop(norm, None)
+        message = f"A thought kept coming up, but {why}, so it carries on."
+    else:
+        loop["caught"] = True
+        message = ""
+    with _lock:
+        job["steps"].append({"tool": "loop_check", "arguments": {"line": line[:200]}, "ok": verdict == "progress",
+                             "summary": f"{'making progress' if verdict == 'progress' else 'going round in circles'}: "
+                                        f"{why}"})
+    if message:
+        _update(job_id, message=message)
+    return time.time() - began
 
 
 def _conversation(conv_id: str) -> list[dict]:

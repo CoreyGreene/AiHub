@@ -26,6 +26,7 @@ _lock = threading.Lock()
 _load_lock = threading.Lock()  # one load at a time (the queue's worker, Talk's chat, Talk's warm-up)
 _servers: dict[str, dict] = {}  # model id -> {proc, port, state (loading / ready), used (time), busy (streams)}
 _keep = {"id": None, "until": 0.0}  # a model held in memory for Talk while it renews the hold (keep())
+_queue = {"id": None}  # the model the queue's tasks use (ensure(queue=True)): let go of last, for others
 _sizes: dict[str, int] = {}
 
 
@@ -152,29 +153,72 @@ def let_go(need: int, in_use: set[str]) -> list[str]:
 atexit.register(unload)
 
 
-def ensure(model_id: str, on_stage=lambda stage: None) -> None:
-    """Have this model loaded and answering. Waits while it loads (up to 15 minutes)."""
+def ensure(model_id: str, on_stage=lambda stage: None, queue: bool = False) -> None:
+    """Have this model loaded and answering. Waits while it loads (up to 15 minutes). queue: for a task in the
+    queue (its model is then let go of last when another one needs room)."""
     with _load_lock:
-        _ensure(model_id, on_stage)
+        _ensure(model_id, on_stage, queue)
 
 
-def _ensure(model_id: str, on_stage) -> None:
+def beside(model_id: str) -> bool:
+    """Have this model loaded beside the ones loaded now, letting none of them go (the loop check's second opinion,
+    asked while the working model waits). Only if it's loaded already or fits with headroom_gb still free: False
+    when it doesn't (nothing is loaded then), or when it fails to load."""
+    with _load_lock:
+        if is_ready(model_id):
+            with _lock:
+                _servers[model_id]["used"] = time.time()
+            return True
+        if not fits(model_id):
+            return False
+        try:
+            _stop(model_id)   # one that stopped, or never finished loading
+            _start(model_id, settings.model(model_id), lambda stage: None)
+            return True
+        except (ModelError, StopIteration):
+            return False
+
+
+def _ensure(model_id: str, on_stage, queue: bool = False) -> None:
     m = settings.model(model_id)
     if m is None:
         raise ModelError(f"There's no model '{model_id}' on this computer.")
+    held = kept()
+    if queue:
+        # the queue works with one model at a time: its last one (research, then work) is let go, unless Talk holds it
+        last = _queue["id"]
+        _queue["id"] = model_id
+        if last and last != model_id and last != held and not _busy(last):
+            _stop(last)
     if is_ready(model_id):
         with _lock:
             _servers[model_id]["used"] = time.time()
         return
     _stop(model_id)  # one that stopped, or never finished loading
-    held = kept()
-    for other in loaded_ids():
-        # one model works on the queue at a time; Talk's model or the working one stays beside it only if it fits
-        if other != held and model_id != held:
-            _stop(other)
-    for other in loaded_ids():
-        if not fits(model_id):
-            _stop(other)
+    # The others stay loaded beside it while it fits (2026-11-29: Finder's notes asked for Gemma 26B a second after a
+    # task loaded Gemma 31B, and the old rule, one model at a time, let go of the task's: it failed with 60 GB free).
+    # When it doesn't fit: models nothing is using first, then Talk's, the queue's and one answering last.
+    for other in sorted((i for i in loaded_ids() if i != model_id), key=lambda i: _keep_rank(i, held)):
+        if fits(model_id):
+            break
+        _stop(other)
+    _start(model_id, m, on_stage)
+
+
+def _busy(model_id: str) -> bool:
+    with _lock:
+        return model_id in _servers and _servers[model_id]["busy"] > 0
+
+
+def _keep_rank(model_id: str, held: str | None) -> tuple:
+    """The order models are let go of to make room: the lowest first (then the one used longest ago)."""
+    with _lock:
+        used = _servers[model_id]["used"] if model_id in _servers else 0.0
+    return (_busy(model_id), model_id == _queue["id"], model_id == held, used)
+
+
+def _start(model_id: str, m: dict, on_stage) -> None:
+    """Start this model's program and wait while it loads (the room for it is made already)."""
     on_stage("loading")
     s = settings.get()
     log = open(settings.folder("logs_dir") / "model.log", "a")
@@ -183,7 +227,8 @@ def _ensure(model_id: str, on_stage) -> None:
     env = {**os.environ, "CODEAI_CACHE_GB": str(s["cache_gb"])}
     with _lock:
         taken = {srv["port"] for srv in _servers.values()}
-    port = next(p for p in (s["model_port"], s["model_port"] + 1) if p not in taken)
+    # (a third port for the loop check's second opinion, beside the working model and Talk's)
+    port = next(p for p in range(s["model_port"], s["model_port"] + 3) if p not in taken)
     if _vlm(m):   # (a model only mlx-vlm runs, e.g. Qwen3.8 Flash Next: its own server, in the Python m["python"] names)
         python = str(Path(m.get("python", "")).expanduser())
         if not m.get("python") or not Path(python).exists():
@@ -254,6 +299,9 @@ def stream(model_id: str, messages: list[dict], template: dict, stop: threading.
     }
     if tools:
         body["tools"] = tools
+    if not is_ready(model_id):
+        # let go of (to make room for another, or by make-room) between its load and this question: loaded again
+        ensure(model_id, queue=model_id == _queue["id"])
     with _lock:
         if model_id not in _servers:
             raise ModelError("The model was let go before it could answer. Ask again.")

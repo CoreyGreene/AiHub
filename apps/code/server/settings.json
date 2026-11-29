@@ -46,6 +46,10 @@
   "cache_gb": 4,
   "_headroom_gb": "Memory left free when a model loads. Talk's model stays loaded beside another one only while this much is still free; else it's let go to make room.",
   "headroom_gb": 16,
+  "_loop_judge": "The loop check's second opinion: when a line of a model's thinking comes up a third time, this model (a quick one) reads its latest thinking and says whether it's going round in circles or making progress. Only when it fits in memory beside the working model (with headroom_gb free); else, or \"\" here, the line count alone decides.",
+  "loop_judge": "gemma-26b",
+  "_loop_judge_thinking": "How much the second opinion thinks before it answers (a thinking level). With none it all but guessed; \"short\" (1,000 tokens) takes it some seconds more.",
+  "loop_judge_thinking": "short",
 
   "_max_queue": "Most questions waiting or being answered at once.",
   "max_queue": 100,
