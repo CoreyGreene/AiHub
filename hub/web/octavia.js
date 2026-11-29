@@ -23,7 +23,8 @@ const WALK_SPEED = 1.05;     // metres a second at her walking pace
 const RUN_SPEED = 3.2;       // ... and running: when she has far to go (more than RUN_FROM of her heights)
 const RUN_FROM = 3;
 const CORNER_GAP = 0.16;     // sitting in a corner: her middle this far (of her height) from the screen's edge
-const ATTENTION = new Set(["listening", "thinking", "speaking"]);
+const HAND_ABOVE = 0.05;     // polishing an icon: her knuckles this far (metres) above its top (the cloth between)
+const ATTENTION =new Set(["listening", "thinking", "speaking"]);
 const NEXT_WALK = { still: null, calm: [25, 70], lively: [5, 15] };  // seconds until she walks again
 const STAY = 15 * 60 * 1000;  // sent to the left, right or middle: she stays there this long before wandering again
 
@@ -185,7 +186,11 @@ function toTheDock(name, target = "") {
     const named = want && others.find((i) => i.name.toLowerCase() === want)
       || want && others.find((i) => i.name.toLowerCase().includes(want) || want.includes(i.name.toLowerCase()));
     const icon = forTrash ? trash : named || others[Math.floor(Math.random() * others.length)] || trash;
-    const reach = me.heightPx * (forTrash ? 0.28 : 0.32);  // how far from it she stands
+    // how far from it she stands: a move that reaches for the icon's top (shine) fits itself to its height, and she
+    // stands where her hand is then over its middle
+    const top = (icon.y || 34) + (icon.w || 48) / 2 - GROUND;
+    const fit = her.activities.fit(name, top / me.scale + HAND_ABOVE);
+    const reach = fit ? fit.ahead * me.scale : me.heightPx * (forTrash ? 0.28 : 0.32);
     const side = icon.x + reach < width - margin() ? 1 : -1;          // to its right, unless there's no room
     me.pending = { name, icon, faceDir: -side };
     me.target = icon.x + side * reach;

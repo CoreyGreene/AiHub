@@ -45,18 +45,23 @@ export class Activities {
   add(move) {
     if (!move || typeof move.name !== "string" || !Array.isArray(move.keys) || !move.keys.length) return false;
     try {
-      let keys;
+      const build = (list) => {
+        const out = list.map((k) => ({ t: Math.max(0, +k.t || 0), ...this.buildKey(k.pose || {}) })).sort((a, b) => a.t - b.t);
+        if (out[0].t > 0) out.unshift({ t: 0, q: this.stand.q, lift: 0 });  // she starts from standing
+        return out;
+      };
+      let keys, high = null;
       this.atRest(() => {
-        keys = move.keys.map((k) => ({ t: Math.max(0, +k.t || 0), ...this.buildKey(k.pose || {}) }))
-          .sort((a, b) => a.t - b.t);
+        keys = build(move.keys);
+        if (Array.isArray(move.reach?.keys) && move.reach.keys.length) high = build(move.reach.keys);
       });
-      if (keys[0].t > 0) keys.unshift({ t: 0, q: this.stand.q, lift: 0 });  // she starts from standing
       const info = { name: move.name, title: move.title || move.name, about: move.about || "", seconds: move.seconds || [8, 12],
                      chance: move.chance ?? 1, needs: move.needs || null, face: move.face || null, faceYouAt: move.faceYouAt ?? null,
                      emptiesTrashAt: move.emptiesTrashAt ?? null };
       const held = (Array.isArray(move.held) ? move.held : []).filter((h) => HELD[h?.thing]);
-      this.moves.set(move.name, { info, keys, loop: !!move.loop, sway: Array.isArray(move.sway) ? move.sway : [],
-                                  prop: move.prop || null, held });
+      const reach = high && { keys: high, hand: move.reach.hand === "Left" ? "Left" : "Right" };
+      this.moves.set(move.name, { info, keys, reach, level: 0, loop: !!move.loop,
+                                  sway: Array.isArray(move.sway) ? move.sway : [], prop: move.prop || null, held });
       return true;
     } catch (err) {
       console.warn(`The move "${move.name}" couldn't be read:`, err);
@@ -189,16 +194,48 @@ export class Activities {
       const bone = this.bones[name];
       lift = Math.max(lift, clear - (spot ? bone.localToWorld(p.copy(spot)) : bone.getWorldPosition(p)).y);
     }
+    lift = Number.isFinite(lift) ? lift : 0;
+    const hand = {};  // where her hands are (her knuckles), on the floor: metres, her terms
+    for (const side of Object.keys(SIDES)) {
+      const b = this.bones[side + "HandMiddle1"] || this.bones[side + "Hand"];
+      if (b) hand[side] = b.getWorldPosition(new THREE.Vector3()).add(V(0, lift, 0));
+    }
     for (const [n, b] of Object.entries(this.bones)) b.quaternion.copy(this.restQ[n]);
     model.updateMatrixWorld(true);
-    return { q: out, lift: Number.isFinite(lift) ? lift : 0 };
+    return { q: out, lift, hand };
   }
 
-  // a move's pose `since` seconds in: {q, lift} (blended between its keys)
+  /**
+   * A move with `reach` (a second set of keys, with her hand higher) fits itself to something `height` metres up
+   * (the top of a Dock icon): how far between its keys and its reach keys she goes (0..1), from then on. Returns
+   * where her hand is then: {up, ahead, out} (metres, her terms), or null for a move without it.
+   */
+  fit(name, height) {
+    const m = this.moves.get(name);
+    if (!m?.reach) return null;
+    const side = m.reach.hand, low = m.keys[m.keys.length - 1].hand[side], high = m.reach.keys[m.reach.keys.length - 1].hand[side];
+    if (!low || !high) return null;
+    m.level = Math.max(0, Math.min(1, (height - low.y) / Math.max(1e-6, high.y - low.y)));
+    const at = low.clone().lerp(high, m.level);
+    return { up: at.y, ahead: at.z, out: at.x };
+  }
+
+  // a move's pose `since` seconds in: {q, lift} (blended between its keys; and its reach keys, as far as it's fitted)
   at(move, since) {
-    const keys = move.keys, last = keys[keys.length - 1];
+    const low = this.atKeys(move.keys, move.loop, since);
+    if (!move.reach || !(move.level > 0)) return low;
+    const high = this.atKeys(move.reach.keys, move.loop, since), u = move.level, out = {};
+    for (const name of Object.keys(this.bones)) {
+      const qa = low.q[name], qb = high.q[name];
+      if (qa || qb) out[name] = (qa || I).clone().slerp(qb || I, u);
+    }
+    return { q: out, lift: low.lift + (high.lift - low.lift) * u };
+  }
+
+  atKeys(keys, loop, since) {
+    const last = keys[keys.length - 1];
     let time = since;
-    if (move.loop && last.t > 0) time = since % last.t;
+    if (loop && last.t > 0) time = since % last.t;
     if (keys.length === 1 || time >= last.t) return last;
     let i = 0;
     while (i < keys.length - 2 && keys[i + 1].t <= time) i++;

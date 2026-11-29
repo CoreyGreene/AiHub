@@ -220,6 +220,22 @@ export class Character {
     this.turn("Head", -nod + (how.attention ? -0.04 : 0) * still,
               (speaking ? Math.sin(t * 2.1) * 0.06 * v : 0) + Math.sin(t * 0.43) * 0.05 * still,
               (how.listening ? 0.06 : 0) * still);
+    // her arms as she talks: forearms brought up a little, moving with her words (each in its own time), louder,
+    // more; not while she's doing something with them
+    this.talking = fade(this.talking || 0, speaking, 2);
+    const free = this.talking * still * (1 - (this.activity?.weight || 0));
+    if (free > 0.01) {
+      for (const [side, phase] of [["Left", 0], ["Right", 1.9]]) {
+        const beat = Math.sin(t * 2.3 + phase) * 0.6 + Math.sin(t * 3.9 + phase * 1.7) * 0.4;
+        const lift = (24 + v * 16 + beat * (9 + v * 14)) * free;  // degrees: negative bend brings the hand forward, up
+        for (const [part, much, open] of [["Arm", 0.3, 0.25], ["ForeArm", 1, 0.5]]) {
+          const bone = this.bones[side + part];
+          if (!bone) continue;
+          const out = (side === "Left" ? 1 : -1) * open * lift * 0.4;  // a little out to her side, too
+          bone.quaternion.multiply(this.activities.turnOf(side + part, [-lift * much, 0, out], extra));
+        }
+      }
+    }
 
     // 4. her mouth
     this.mouth?.update(speaking ? v : 0, dt);

@@ -12,6 +12,8 @@
 //   held     things in a hand for a while: [{thing: "can" | "cloth", hand: "Right" | "Left", from, to (seconds),
 //            drop: true (let go at `to`, it falls to the floor; else it goes), throw: [x, y, z] (m/s, her terms)}]
 //   seconds  [least, most]: how long she does it on the desktop        chance   how often, against a walk (4)
+//   reach    {hand, keys}: the same keys with that hand higher; on the desktop, she goes between the two as far as
+//            fits what she reaches for (a Dock icon's top)
 //   needs    "dock": beside a Dock icon; "trash": beside the Trash, when it has something in it; "corner": in a
 //            corner of the screen, her back to its edge
 //   emptiesTrashAt  seconds in: on the desktop, the Trash is emptied then
@@ -36,11 +38,16 @@ const SIT_LEGS = { UpLegs: [0.16, 0.42, 1], Legs: [0.03, -0.6, 1] };
 const BENT_OVER = { UpLegs: [0.07, -1, 0.3], Legs: [0, -1, -0.3], Feet: "flat", Hips: [38, 0, 0], Spine: [16, 0, 0],
                     Spine1: [12, 0, 0], Head: [8, 0, 0], Arms: [0.14, -1, 0.42], ForeArms: [-0.03, -1, 0.22],
                     fingers: 0.45 };
-// waxing: bent over the icon, the right hand flat on its top with a cloth, the left on her knee
+// polishing an icon: the right hand flat on its top with a cloth, the left on her knee. Crouched for a small icon;
+// standing, bent over, for a big one (the desktop blends the two to fit the icon: the move's `reach`)
 const BUFF = { UpLegs: [0.2, -0.35, 0.92], Legs: [0, -1, -0.3], Feet: "flat", Hips: [54, 0, 0], Spine: [22, 0, 0],
-               Spine1: [14, 0, 0], Neck: [-14, 0, 0], Head: [-14, 0, 0],
+               Spine1: [14, 0, 0], Neck: [-18, 0, 0], Head: [-24, 0, 0],
                RightArm: [-0.05, -1, 0.2], RightForeArm: [-0.03, -0.9, 0.45], RightHand: [-0.05, -0.08, 1], RightFingers: 0.08,
                LeftArm: [0.15, -0.9, -0.3], LeftForeArm: [0, -0.9, 0.3], LeftFingers: 0.5 };
+const BUFF_HIGH = { UpLegs: [0.06, -1, 0.12], Legs: [0, -1, -0.08], Feet: "flat", Hips: [40, 0, 0], Spine: [14, 0, 0],
+                    Spine1: [8, 0, 0], Neck: [-16, 0, 0], Head: [-22, 0, 0],
+                    RightArm: [-0.05, -0.72, 0.7], RightForeArm: [-0.03, -0.55, 0.84], RightHand: [-0.05, -0.1, 1],
+                    RightFingers: 0.08, LeftArm: [0.12, -0.95, 0.3], LeftForeArm: [0.02, -0.8, 0.6], LeftFingers: 0.5 };
 // a can just pulled out of the Trash, held up in front of her face; held out to drop; drawn back to toss
 const LOOK_AT = { RightArm: [-0.3, -0.8, 0.5], RightForeArm: [0.15, 0.5, 0.85], RightFingers: 0.55,
                   LeftArm: [0.6, -0.8, 0.1], LeftForeArm: [-0.6, 0.1, 0.4], LeftFingers: 0.4,
@@ -99,15 +106,15 @@ export const MOVES = [
            { bone: "Spine2", bend: 1.2, speed: 0.22 }] },
 
   { name: "shine", title: "Polish an icon", needs: "dock", seconds: [8, 11], chance: 1.5,
-    about: "Bends over a Dock icon and buffs its top in wide circles with a cloth, like waxing a car; it sparkles.",
+    about: "Bends over a Dock icon and rubs its top with a cloth, back and forth across it; it sparkles.",
     held: [{ thing: "cloth", hand: "Right", from: 0.3 }],
     keys: [{ t: 0, pose: BUFF }],
-    // circles: the arm swings forward and back (and side to side) from the shoulder while the elbow does the
-    // opposite, so her hand stays down on the icon
-    sway: [{ bone: "RightArm", bend: 18, speed: 0.85 }, { bone: "RightArm", turn: 14, speed: 0.85, phase: 0.25 },
-           { bone: "RightForeArm", bend: 16, speed: 0.85, phase: 0.5 },
-           { bone: "Spine1", turn: 4, speed: 0.85, phase: 0.3 }, { bone: "Hips", tilt: 2, speed: 0.85, phase: 0.3 },
-           { bone: "Head", tilt: 5, speed: 0.3 }] },
+    reach: { hand: "Right", keys: [{ t: 0, pose: BUFF_HIGH }] },
+    // strokes across the top: the arm swings forward and back from the shoulder while the elbow and her hips do
+    // the opposite, so her hand stays down on the icon
+    sway: [{ bone: "RightArm", bend: 36, speed: 1.1 }, { bone: "RightForeArm", bend: 22, speed: 1.1, phase: 0.5 },
+           { bone: "Hips", bend: 5, speed: 1.1, phase: 0.5 }, { bone: "Spine1", turn: 3, speed: 1.1, phase: 0.25 },
+           { bone: "Head", tilt: 4, speed: 0.55 }] },
 
   { name: "empty_trash", title: "Empty the Trash", needs: "trash", chance: 0, seconds: [8.4, 8.4], emptiesTrashAt: 5,
     about: "Rummages in the Trash, pulls out a can and drops it, empties the Trash and dusts off her hands. Only when "

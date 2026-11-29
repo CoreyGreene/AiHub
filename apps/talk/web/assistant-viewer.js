@@ -174,6 +174,7 @@ function choose(item) {
   else if (item.move) {  // seen from where it shows best: from behind, from the side, or a little turned
     her.doActivity(item.id);
     turnY = item.move.face === "away" ? Math.PI : item.move.needs ? -Math.PI / 2 : 0.5;
+    onTheDesktop(item);
   }
   if (item.id === "stand" || item.id === "talk") turnY = 0;
   $("anim-title").textContent = item.name;
@@ -181,6 +182,17 @@ function choose(item) {
   for (const b of $("anims").querySelectorAll(".anim")) pressed(b, b.dataset.id === item.id);
   if (removing !== item.id) removing = "";
   showMoveTools();
+}
+
+// a move picked here: she does it on the desktop too, if she's there (the AI Hub app open); else just here
+async function onTheDesktop(item) {
+  try {
+    const res = await fetch("/hub/api/avatar/play", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: item.id }) });
+    const said = (await res.json()).detail;
+    if (picked !== item.id) return;
+    $("viewer-state").textContent = item.about + (res.ok ? " (On the desktop too.)" : said ? ` (Not on the desktop: ${said})` : "");
+  } catch { /* the hub is restarting: just here */ }
 }
 
 function showAnims() {
