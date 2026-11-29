@@ -400,13 +400,13 @@ def _fresh_thinking(job: dict, m: dict, state: dict, level: str = "") -> None:
 
 def _story_budget(state: dict, story: dict, work: str) -> str:
     """A story's thinking budget from the size of the files it names (its Files: line), now that the research has
-    written it: settings' story_thinking per_line tokens a line, at most its `most`. The task's own Thinking level is
+    written it: settings' story_thinking per_line tokens a line (15), at most its `most`. The task's own Thinking level is
     the least (and a level with no budget stays unlimited). Says what it set, for the steps; "" when unchanged."""
     least = state["budget"]
     if not least or not work:
         return ""
     rule = settings.get().get("story_thinking") or {}
-    per_line, most = float(rule.get("per_line", 12)), int(rule.get("most", 48000))
+    per_line, most = float(rule.get("per_line", 15)), int(rule.get("most", 48000))
     lines, counted = 0, 0
     for name, _new in _story_files(story.get("detail", "")):
         path = name if os.path.isabs(name) else os.path.join(work, name)

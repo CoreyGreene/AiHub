@@ -37,7 +37,7 @@
   "max_steps": 30,
 
   "_story_thinking": "With research (split tasks): each story's thinking budget, worked out once the research has written it: per_line tokens for each line in the files its Files: line names (files that exist), at most `most`. The task's Thinking level is the least it gets; a level with no budget stays unlimited. Tasks without research use their Thinking level as it is.",
-  "story_thinking": {"per_line": 12, "most": 48000},
+  "story_thinking": {"per_line": 15, "most": 48000},
   "_max_tokens": "Longest answer, thinking included, in tokens.",
   "max_tokens": 32000,
 
