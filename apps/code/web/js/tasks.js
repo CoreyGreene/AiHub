@@ -196,6 +196,11 @@ function row(t, index, count) {
   if (editable) {   // (Save keeps it in the list without running it; a finished one goes back in as a fresh run)
     actions.append(button("Edit", () => openDialog(t), "Change this task's prompt and settings"));
   }
+  if (t.state === "queued" && t.resume) {   // (queued as a pick-up: back to a full run, research and all)
+    actions.append(button("From scratch", async () => {
+      await act(() => api(`api/tasks/${t.id}/again`, "POST"));
+    }, "Run it from the start instead: new research, then every story"));
+  }
   if (["done", "failed", "stopped"].includes(t.state) && t.conversation && (t.research_model || t.resume)) {
     actions.append(button("Pick up", () => openPickup(t), "Carry on from its research: no new research, from the story you pick"));
   }
