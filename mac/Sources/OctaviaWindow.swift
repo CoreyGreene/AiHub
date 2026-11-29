@@ -56,8 +56,14 @@ final class OctaviaWindow: NSObject, WKNavigationDelegate, WKScriptMessageHandle
             self?.place()
             self?.tellScreens()
         }
-        // the Dock's icons move as apps open and close: tell her page where they are now and then
+        // the Dock's icons move as apps open and close: tell her page where they are now and then, and just after an
+        // app opens or quits (once the Dock has slid its icons over)
         Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.tellDock() }
+        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { self?.tellDock() }
+            }
+        }
         // their real positions need Accessibility: ask once (macOS shows its own prompt; without it, an estimate)
         if !AXIsProcessTrusted() && !UserDefaults.standard.bool(forKey: "OctaviaAskedAccessibility") {
             UserDefaults.standard.set(true, forKey: "OctaviaAskedAccessibility")
@@ -193,8 +199,9 @@ final class OctaviaWindow: NSObject, WKNavigationDelegate, WKScriptMessageHandle
 
     // her page: {hello} when it starts (its live feeds can keep it from ever "finishing" loading), {prepare: side}
     // as she sets off for the other monitor, {mirror: {...}} as she nears its edge, {move: side} when she has walked
-    // off that edge, {stay} if she was sent somewhere else on the way, or {emptyTrash} when she empties it. The
-    // waiting page (incoming) says {ready} once she's loaded in it.
+    // off that edge, {stay} if she was sent somewhere else on the way, {emptyTrash} when she empties it, or {dock}
+    // as she sets off for a Dock icon (its positions, fresh). The waiting page (incoming) says {ready} once she's
+    // loaded in it.
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let body = message.body as? [String: Any] else { return }
         if let incoming, message.webView === incoming.web {
@@ -226,6 +233,10 @@ final class OctaviaWindow: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         }
         if body["emptyTrash"] != nil {
             emptyTrash()
+            return
+        }
+        if body["dock"] != nil {  // she's setting off for a Dock icon: where they are right now
+            tellDock()
             return
         }
         guard let side = body["move"] as? String, let next = neighbour(side) else { return }

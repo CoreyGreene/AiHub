@@ -362,14 +362,14 @@ export class Activities {
     const w = local(wrist), m = local(mid), i = local(index), p = local(pinky);
     const palm = p.clone().sub(w).cross(i.clone().sub(w)).multiplyScalar(SIDES[side]).normalize();
     const r = got.mesh.userData.r, mesh = got.mesh;
-    if (got.thing === "cloth") {  // flat under her hand, as on whatever she's rubbing
-      mesh.position.copy(m).lerp(w, 0.35);
-      mesh.position.y -= r * 3;
-      const ahead = m.clone().sub(w).setY(0);
+    if (got.thing === "cloth") {  // flat against her palm, between it and whatever she's rubbing
+      mesh.position.copy(m).lerp(w, 0.35).addScaledVector(palm, r * 3);
+      const ahead = m.clone().sub(w);
+      ahead.addScaledVector(palm, -ahead.dot(palm));
       if (ahead.lengthSq() < 1e-8) ahead.set(0, 0, 1);
       ahead.normalize();
-      const flat = V(0, 1, 0), across = new THREE.Vector3().crossVectors(ahead, flat);
-      mesh.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(across, ahead, flat));
+      const across = new THREE.Vector3().crossVectors(ahead, palm);
+      mesh.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(across, ahead, palm));
     } else {
       mesh.position.copy(m).lerp(w, 0.15).addScaledVector(palm, r * 1.1);
       // upright, tipped a little the way her knuckles run (always as if held the right way up)

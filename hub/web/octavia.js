@@ -23,7 +23,6 @@ const WALK_SPEED = 1.05;     // metres a second at her walking pace
 const RUN_SPEED = 3.2;       // ... and running: when she has far to go (more than RUN_FROM of her heights)
 const RUN_FROM = 3;
 const CORNER_GAP = 0.16;     // sitting in a corner: her middle this far (of her height) from the screen's edge
-const HAND_ABOVE = 0.05;     // polishing an icon: her knuckles this far (metres) above its top (the cloth between)
 const ATTENTION =new Set(["listening", "thinking", "speaking"]);
 const NEXT_WALK = { still: null, calm: [25, 70], lively: [5, 15] };  // seconds until she walks again
 const STAY = 15 * 60 * 1000;  // sent to the left, right or middle: she stays there this long before wandering again
@@ -89,6 +88,26 @@ function shadow() {
   return mesh;
 }
 const ground = shadow();
+
+// polishing an icon, her hand on its top: an invisible stand-in for the icon, just in front of that hand. What of her
+// is behind it isn't drawn, so the real icon (under this see-through window) shows there: her fingers go out of sight
+// over its top, as if resting on it, while the cloth hand (nearer you) stays in front
+const lid = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ colorWrite: false }));
+lid.renderOrder = -2;  // before her
+lid.visible = false;
+scene.add(lid);
+const ICON_ART = 0.78;  // the icon's picture, of the space the Dock gives it (icon.w)
+
+function placeLid() {
+  const icon = me.icon, hand = her.activities.bones.RightHand;
+  lid.visible = her.doing === "shine" && !!icon && !!hand && (me.faceDir < 0 || me.mirrored);  // that hand is behind
+  if (!lid.visible) return;
+  const size = (icon.w || 48) * ICON_ART, top = (icon.y || 34) + size / 2;
+  her.root.updateMatrixWorld(true);
+  const z = hand.getWorldPosition(new THREE.Vector3()).z + 0.04 * me.scale;  // a little in front of her hand
+  lid.position.set(icon.x, top - size / 2, z);
+  lid.scale.set(size, size, 1);
+}
 
 function setSize(heightPx) {
   me.heightPx = heightPx;
@@ -176,7 +195,7 @@ function toTheCorner(name) {
   me.command = "to_activity";
 }
 
-// walk to beside a Dock icon (the Trash, or any other), on the side with room; there, face it and start
+// walk to beside a Dock icon (the Trash, or any other), on the side she comes from; there, face it and start
 function toTheDock(name, target = "") {
   {
     const trash = dock.icons.find((i) => /trash|bin/i.test(i.name)) || dock.icons[dock.icons.length - 1];
@@ -186,16 +205,30 @@ function toTheDock(name, target = "") {
     const named = want && others.find((i) => i.name.toLowerCase() === want)
       || want && others.find((i) => i.name.toLowerCase().includes(want) || want.includes(i.name.toLowerCase()));
     const icon = forTrash ? trash : named || others[Math.floor(Math.random() * others.length)] || trash;
-    // how far from it she stands: a move that reaches for the icon's top (shine) fits itself to its height, and she
-    // stands where her hand is then over its middle
-    const top = (icon.y || 34) + (icon.w || 48) / 2 - GROUND;
-    const fit = her.activities.fit(name, top / me.scale + HAND_ABOVE);
+    // how far from it she stands: a move that reaches for the icon (shine) fits itself to the height of its middle,
+    // and she stands where her hand is then on its middle
+    const middle = (icon.y || 34) - GROUND;
+    const fit = her.activities.fit(name, middle / me.scale);
     const reach = fit ? fit.ahead * me.scale : me.heightPx * (forTrash ? 0.28 : 0.32);
-    const side = icon.x + reach < width - margin() ? 1 : -1;          // to its right, unless there's no room
-    me.pending = { name, icon, faceDir: -side };
+    // on the side she comes from (to its left, she polishes it facing right: the move mirrored), if there's room
+    let side = me.x < icon.x ? -1 : 1;
+    if (icon.x + side * reach < margin() || icon.x + side * reach > width - margin()) side = -side;
+    me.pending = { name, icon, faceDir: -side, from: side * reach };
     me.target = icon.x + side * reach;
     me.command = "to_activity";
+    app()?.postMessage({ dock: true });  // the Dock may have moved since the Mac app last said: it says again (setDock)
   }
+}
+
+// fresh Dock positions while she's on her way to an icon: she heads for where it is now
+function dockMoved() {
+  const was = me.command === "to_activity" && me.pending?.icon;
+  if (!was || !dock.icons?.length) return;
+  const same = dock.icons.filter((i) => i.name === was.name)
+    .sort((a, b) => Math.abs(a.x - was.x) - Math.abs(b.x - was.x))[0];  // two of one name: the nearer
+  if (!same) return;
+  me.pending.icon = same;
+  me.target = same.x + me.pending.from;
 }
 
 function start(name, now) {
@@ -205,6 +238,9 @@ function start(name, now) {
   me.doingUntil = now + 1000 * (lo + Math.random() * (hi - lo));
   me.faceAway = move.face === "away";
   me.faceYouAt = move.faceYouAt;
+  // polishing an icon from its left, facing right: the move as a mirror image (the same as from its right, reversed:
+  // the cloth hand nearer you, the other on top), till she's standing again
+  if (name === "shine" && me.faceDir > 0) me.mirrored = true;
 }
 
 function finish(now, { fast = false } = {}) {
@@ -452,15 +488,29 @@ function frame(now) {
   her.root.position.set(me.x, GROUND + her.lift * me.scale + (speaking ? her.voice * 0.012 * me.scale : 0), 0);
   twinkle(now);
   her.root.rotation.y = me.facing;
+  if (me.mirrored && !her.activity && !her.leaving) me.mirrored = false;  // standing again
+  her.root.scale.x = (me.mirrored ? -1 : 1) * me.scale;
+  placeLid();
   ground.position.set(me.x, GROUND + 1, -500);
   renderer.render(scene, camera);
 }
 
 // ---- changes from the AI Assistant page (or the Mac app's menu): checked every few seconds ----
+// her page's own files: edited (tuning her moves), the page reloads to pick them up
+const WATCHED = ["octavia.js", "avatar/character.js", "avatar/activities.js", "avatar/moves.js", "avatar/mouth.js"];
+let stamps = null;
+async function edited() {
+  const now = (await Promise.all(WATCHED.map((f) => fetch(f, { method: "HEAD", cache: "no-store" })
+    .then((r) => r.headers.get("etag") || r.headers.get("last-modified"))))).join();
+  const was = stamps;
+  stamps = now;
+  return was !== null && was !== now;
+}
+
 async function follow() {
   try {
     const info = await fetch("/hub/api/avatar", { cache: "no-store" }).then((r) => r.json());
-    if (info.version !== version) return location.reload();  // another 3D model
+    if (info.version !== version || await edited()) return location.reload();  // another 3D model, or her files edited
     if (info.lively !== lively) window.octavia.setLively(info.lively);
     if (her && info.height_px !== me.heightPx) setSize(info.height_px);
     const mouth = JSON.stringify(info.mouth || null);
@@ -490,6 +540,7 @@ window.octavia = {
   // from the bottom, in points), or {here: false} when the Dock is on another screen
   setDock(info) {
     dock = info || { here: false, icons: [], trash: 0 };
+    dockMoved();
     fetch("/hub/api/avatar/dock", { method: "POST", headers: { "Content-Type": "application/json" },  // for Talk
       body: JSON.stringify({ here: !!dock.here, trash: dock.trash ?? -1,
                              icons: (dock.icons || []).map((i) => i.name).filter((n) => n && !/^icon$/i.test(n)) }) })
