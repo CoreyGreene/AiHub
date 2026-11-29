@@ -632,7 +632,7 @@ select.text-input { appearance: auto; }
 /* The Task queue tab */
 .tasks-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .tasks-actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
-.tasks-actions > * { flex: 1 1 140px; }
+.tasks-actions > * { flex: 0 0 auto; min-width: 110px; }   /* (sized to their words, not stretched across the page) */
 .task-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .task-row { display: grid; grid-template-columns: 1fr auto; gap: 6px 10px; padding: 10px 12px;
   border: 1px solid var(--line); border-radius: 10px; }
@@ -714,3 +714,9 @@ button.task-main { cursor: pointer; }
 .research-dialog textarea { width: 100%; min-height: 50vh; font: 0.85rem/1.45 ui-monospace, Menlo, monospace; }
 .plan-step.failed .plan-mark { color: #ff8a80; }
 .task-actions .button.sure, #tasks-clear.sure { border-color: #ff9b9b; color: #ff9b9b; }
+
+/* Watching a task (#ask/watch/<conversation>): its log alone, full width, no form */
+.watch-only { display: none; }
+#view-ask.watching .watch-only { display: inline-flex; }
+#view-ask.watching .subtabs, #view-ask.watching #ask-form, #view-ask.watching #editor-panel { display: none !important; }
+#view-ask.watching .create-area { grid-template-columns: minmax(0, 1fr) !important; }

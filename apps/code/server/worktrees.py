@@ -39,7 +39,7 @@ class WorktreeError(Exception):
 
 
 def _git(folder: Path, *args: str) -> str:
-    p = subprocess.run(["git", "-C", str(folder), *args], capture_output=True, text=True, timeout=120)
+    p = subprocess.run(["git", "-C", str(folder), *args], capture_output=True, text=True, errors="replace", timeout=120)
     if p.returncode:
         raise WorktreeError((p.stderr or p.stdout).strip().splitlines()[-1] if (p.stderr or p.stdout).strip()
                             else f"git {args[0]} failed")

@@ -23,7 +23,7 @@ TIMEOUT = 20
 
 def _run(cmd: list[str], cwd: Path | None = None) -> str:
     try:
-        done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=TIMEOUT,
+        done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=TIMEOUT,
                               stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired):
         return ""  # the checker itself didn't work: say nothing rather than something wrong

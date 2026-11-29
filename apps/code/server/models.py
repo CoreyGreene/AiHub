@@ -274,8 +274,9 @@ def _stream(url: str, body: dict, stop: threading.Event, cut):
     """The model's answer as it's written. stop and cut() are checked every second, not only when a word arrives, so
     the time limit and Stop work while the model is still reading its prompt (a long conversation can take it a
     minute or more before its first word). The reading happens in a helper thread; giving up closes the connection.
-    Finish: the model's own reason, "stopped", "budget" (cut), or "lost" (the answer ended without the model saying
-    it had finished: its server stopped, e.g. Code AI was shut down)."""
+    Finish: the model's own reason, "stopped", "budget" (cut), "broken" (its server sent an error instead: ("error",
+    message) comes first), or "lost" (the answer ended without the model saying it had finished: its server stopped,
+    e.g. Code AI was shut down)."""
     import queue as queue_module
 
     request = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"})
@@ -348,7 +349,16 @@ def _stream(url: str, body: dict, stop: threading.Event, cut):
         if data == "[DONE]":
             done = True
             break
-        choice = (json.loads(data).get("choices") or [{}])[0]
+        try:
+            parsed = json.loads(data)
+        except ValueError:
+            continue
+        if parsed.get("error"):   # (mlx-vlm, its stream failing: {"error": ...}, then the end; the model's still there)
+            err = parsed["error"]
+            yield "error", (err.get("message") if isinstance(err, dict) else str(err)) or "an error"
+            finish = "broken"
+            break
+        choice = (parsed.get("choices") or [{}])[0]
         delta = choice.get("delta") or {}
         reasoning = delta.get("reasoning") or delta.get("reasoning_content")
         if reasoning:

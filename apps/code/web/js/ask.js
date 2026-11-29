@@ -215,6 +215,14 @@ function answerEl() {
   return el;
 }
 
+// Live answers are refilled every poll: set HTML only when it's different, so a code block being scrolled sideways
+// (on the phone) isn't rebuilt under the finger and thrown back to the start.
+function setHTML(el, html) {
+  if (el._html === html) return;
+  el._html = html;
+  el.innerHTML = html;
+}
+
 function fillAnswer(el, a, live) {
   const thinking = el.querySelector(".thinking");
   thinking.hidden = !(a.thinking || "").trim();
@@ -234,10 +242,10 @@ function fillAnswer(el, a, live) {
       thinking: "Thinking before it answers…",
       looking: "Looking at your files…",
     }[a.status] || "Working…";
-    answer.innerHTML = `<div class="waiting-line"><span class="spinner"></span><span></span></div>`;
+    setHTML(answer, `<div class="waiting-line"><span class="spinner"></span><span></span></div>`);
     answer.querySelector(".waiting-line span:last-child").textContent = what;
   } else {
-    answer.innerHTML = render(a.status === "failed" ? `Something went wrong: ${text || a.message}` : text);
+    setHTML(answer, render(a.status === "failed" ? `Something went wrong: ${text || a.message}` : text));
   }
   const meta = el.querySelector(".answer-meta");
   const parts = [];
@@ -385,13 +393,13 @@ function showChanges(el, a, live) {
   const tilde = (p) => p.replace(/^\/Users\/[^/]+/, "~");
   el.querySelector(".changes-label").textContent =
     `${a.undone ? "Undone: changed" : "Changed"} ${files.length} file${files.length > 1 ? "s" : ""}`;
-  el.querySelector(".changes-list").innerHTML = files
+  setHTML(el.querySelector(".changes-list"), files
     .map((f) => {
       const tags = [f.existed ? "" : "new", f.runnable ? "made runnable" : ""].filter(Boolean).join(", ");
       const head = `**${tilde(f.path)}**${tags ? ` (${tags})` : ""}`;
       return render(f.diff ? `${head}\n\n\`\`\`diff\n${f.diff}\n\`\`\`` : head);
     })
-    .join("");
+    .join(""));
   const undo = el.querySelector(".undo-button");
   undo.hidden = live || !!a.undone;
   el.querySelector(".undo-note").textContent = a.undone ? (a.undo_notes || []).join(" ") || "Put back as they were." : "";
@@ -661,12 +669,16 @@ function setMode(next) {
   showConversationState();
 }
 
-// parts: what follows #ask/ in the address: ["advanced", conversation] or [conversation].
+// parts: what follows #ask/ in the address: ["advanced", conversation], ["watch", conversation] or [conversation].
 // Opening Ask (on the phone, say) while a question is being answered: that conversation, live, as on the computer.
 // Only when the page is first opened: New conversation afterwards stays new.
 let firstOpen = true;
 
 export async function showAsk(parts = []) {
+  // #ask/watch/<conversation> (the Task queue's Watch): only the conversation's log, no form to ask or edit
+  const watching = parts[0] === "watch";
+  document.getElementById("view-ask").classList.toggle("watching", watching);
+  if (watching) parts = parts.slice(1);
   const advanced = parts[0] === "advanced";
   setMode(advanced ? "advanced" : "standard");
   const convId = (advanced ? parts[1] : parts[0]) || "";

@@ -511,6 +511,7 @@ class WarmRequest(BaseModel):
     model: str
     load: bool = True    # load it now; False: only renew the hold on it
     force: bool = False  # load it even over a bigger model
+    fill: bool = False   # with load False: load it anyway, but only if it fits beside what's loaded (Talk's renewals)
 
 
 def _warm(model_id: str) -> None:
@@ -534,6 +535,11 @@ def warm(req: WarmRequest) -> dict:
     if req.model in models.loaded_ids():
         return {**answer, "state": "ready" if models.is_ready(req.model) else "loading"}
     if not req.load:
+        if req.fill and models.fits(req.model):
+            # (let go earlier to make room, and there's room again: back beside the working model, so Talk answers
+            # at once instead of waiting behind a task; the user, 2026-11-28)
+            threading.Thread(target=_warm, args=(req.model,), daemon=True).start()
+            return {**answer, "state": "loading"}
         return {**answer, "state": "none"}
     if not models.fits(req.model):
         queued = jobs.listing()

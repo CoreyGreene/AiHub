@@ -189,6 +189,7 @@
 
       <section id="ask-chat" class="card result" aria-live="polite">
         <div class="result-head">
+          <a href="#tasks" class="button small-button watch-only">← Task queue</a>
           <h2 id="result-title">Answer</h2>
           <button id="stop-button" type="button" class="button small-button" hidden>Stop</button>
         </div>
@@ -443,6 +444,8 @@
         <strong id="task-dialog-title">Add a task</strong>
         <button id="task-cancel" type="button" class="button small-button">Cancel</button>
       </div>
+      <p id="task-edit-note" class="muted small" hidden>This task is done. Saving puts it back in the list to run again
+        with these settings (its last run stays in History). Nothing runs until you press Go.</p>
       <label class="field">
         <span class="label" id="task-model-label">Model</span>
         <select id="task-model" class="text-input"></select>

@@ -35,7 +35,7 @@ DEFINITION = {"type": "function", "function": {
 
 def _git(folder: str, *args: str) -> str:
     try:
-        p = subprocess.run(["git", "-C", folder, *args], capture_output=True, text=True, timeout=10)
+        p = subprocess.run(["git", "-C", folder, *args], capture_output=True, text=True, errors="replace", timeout=10)
     except (OSError, subprocess.SubprocessError):
         return ""
     return p.stdout.strip() if p.returncode == 0 else ""

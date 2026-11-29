@@ -137,8 +137,10 @@ def edit(task_id: str, data: dict) -> dict:
     with _lock:
         _load()
         task = _find(task_id)
-        if task["state"] not in EDITABLE:
-            raise TaskError("A task can't be changed once it's running or done (Run again makes it a new one).")
+        if task["state"] == "running":
+            raise TaskError("It's working on that task: Stop it first to change it.")
+        if task["state"] == "done":   # (a finished one, changed: back in the list as a fresh run, as Run again does)
+            task.update(job="", conversation="", worktree_made=None, started=None, finished=None, final_check=None)
         task.update(_clean(data), state="queued", message="")
         _save()
         return task

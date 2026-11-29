@@ -43,7 +43,7 @@ def _main_repo(folder: str) -> str:
     """A git worktree's main repo folder (its checks are the worktree's too), or "" when it isn't one."""
     try:
         p = subprocess.run(["git", "-C", folder, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                           capture_output=True, text=True, timeout=10)
+                           capture_output=True, text=True, errors="replace", timeout=10)
     except (OSError, subprocess.SubprocessError):
         return ""
     common = p.stdout.strip()
@@ -178,7 +178,7 @@ def _sandboxed(folder: Path, command: str, timeout: int) -> tuple[bool, str]:
     try:
         proc = subprocess.Popen(
             ["/usr/bin/sandbox-exec", "-f", profile, "/bin/zsh", "-c", command],
-            cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True,
+            cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True, errors="replace",
             env={**os.environ, "TERM": "dumb", "GIT_CONFIG_NOSYSTEM": "1"}, start_new_session=True,
         )
         try:
@@ -190,6 +190,10 @@ def _sandboxed(folder: Path, command: str, timeout: int) -> tuple[bool, str]:
     finally:
         os.unlink(profile)
     output = (output or "").strip()
-    if len(output) > MAX_OUTPUT:
-        output = "... (the start cut)\n" + output[-MAX_OUTPUT:]
+    if len(output) > MAX_OUTPUT:   # its error lines kept (a parallel build's first error can be far from the end)
+        errors = list(dict.fromkeys(l.strip() for l in output.splitlines()
+                                    if re.search(r"\b(error|fatal|undefined|FAILED)\b", l, re.I)))[:40]
+        head = "\n".join(errors)[: MAX_OUTPUT // 2]
+        output = ("(Long output. Its error lines:)\n" + head + "\n\n(…and its end:)\n" if head else "... (the start cut)\n") \
+            + output[-(MAX_OUTPUT - len(head)):]
     return proc.returncode == 0, (output or "(no output)") + ("" if proc.returncode == 0 else f"\n(exit {proc.returncode})")

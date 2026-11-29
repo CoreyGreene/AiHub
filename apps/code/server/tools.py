@@ -191,22 +191,26 @@ def search(pattern: str, path: str = "") -> tuple[str, str]:
     except re.error as err:
         raise ToolError(f"That pattern isn't a valid regular expression: {err}")
     files = [folder] if folder.is_file() else _walk(folder)
-    matches = []
+    matches, rest = [], {}   # rest: past MAX_MATCHES, each file's count (so it knows where else to look)
     for p in files:
         try:
             if p.stat().st_size > SEARCH_FILE_BYTES or not _is_text(p):
                 continue
             for n, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
                 if regex.search(line):
-                    matches.append(f"{p}:{n}: {line.strip()[:200]}")
-                    if len(matches) >= MAX_MATCHES:
-                        break
+                    if len(matches) < MAX_MATCHES:
+                        matches.append(f"{p}:{n}: {line.strip()[:200]}")
+                    else:
+                        rest[p] = rest.get(p, 0) + 1
         except OSError:
             continue
-        if len(matches) >= MAX_MATCHES:
-            break
-    more = f"\n(stopped at {MAX_MATCHES})" if len(matches) >= MAX_MATCHES else ""
-    return ("\n".join(matches) or f"No lines match '{pattern}' under {folder}.") + more, f"{len(matches)} matches"
+    more = ""
+    if rest:   # (2026-11-29: "stopped at 100" left it guessing what it missed)
+        where = sorted(rest.items(), key=lambda kv: -kv[1])
+        more = (f"\n(Only the first {MAX_MATCHES} lines are shown. {sum(rest.values())} more in {len(rest)} file(s): "
+                + ", ".join(f"{f} ({k})" for f, k in where[:30]) + (" …" if len(where) > 30 else "")
+                + ". Search a narrower path or pattern to see them.)")
+    return ("\n".join(matches) or f"No lines match '{pattern}' under {folder}.") + more, f"{len(matches) + sum(rest.values())} matches"
 
 
 # ---------- changing files (only with "Can change files" on) ----------
@@ -401,7 +405,10 @@ def make_runnable(path: str, changes: Changes) -> tuple[str, str]:
 def replace_in_file(path: str, old_text: str, new_text: str, changes: Changes) -> tuple[str, str]:
     file = _resolve(path)
     _check_writable(file)
-    text = file.read_text(encoding="utf-8")
+    try:
+        text = file.read_text(encoding="utf-8")
+    except UnicodeDecodeError as err:
+        raise ToolError(f"{file} isn't saved as UTF-8 text, so it can't be edited here.") from err
     old_text, numbered = _unnumber(old_text)
     if numbered:
         new_text, _ = _unnumber(new_text)

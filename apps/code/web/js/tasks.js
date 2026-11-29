@@ -117,7 +117,7 @@ badgeLoop();
 function row(t, index, count) {
   const li = document.createElement("li");
   li.className = `task-row is-${t.state}`;
-  const editable = ["queued", "stopped", "failed"].includes(t.state);
+  const editable = t.state !== "running";
 
   const main = document.createElement(editable ? "button" : "div");
   main.className = "task-main";
@@ -141,7 +141,9 @@ function row(t, index, count) {
     now.className = "task-now small";
     const plan = live.plan;
     const working = plan?.steps?.findIndex((x) => x.state === "working") ?? -1;
-    now.textContent = plan?.phase === "planning" ? "Over its time limit: making a plan…"
+    now.textContent = plan?.phase === "planning" && plan.kind === "stories"
+        ? `Researching (${plan.research || "research model"}): reading the project, writing the stories…`
+      : plan?.phase === "planning" ? "Over its time limit: making a plan…"
       : plan && working >= 0 ? `Plan: step ${working + 1} of ${plan.steps.length}`
       : { loading: "Loading the model…", waiting: "Waiting in the queue…", looking: "Looking at files…",
           checking: "Final check: building and testing…" }[live.status]
@@ -151,8 +153,11 @@ function row(t, index, count) {
   if (t.final_check) {   // (Code AI's own build and tests once it finished: jobs.py _final_check)
     const fc = t.final_check;
     const check = document.createElement("span");
-    check.className = `task-check small ${fc.passed ? "is-passed" : "is-failed"}`;
-    check.textContent = (fc.passed ? "✅ Checks passed: " : "❌ Checks failed: ")
+    // passed, but the run itself didn't finish (t.message says why): the folder still builds, nothing more
+    const unfinished = fc.passed && t.message;
+    check.className = `task-check small ${unfinished ? "" : fc.passed ? "is-passed" : "is-failed"}`;
+    check.textContent = (unfinished ? "Still builds, tests pass (not proof it's done): "
+      : fc.passed ? "✅ Checks passed: " : "❌ Checks failed: ")
       + fc.results.map((r) => `${r.name} ${r.passed ? "✓" : "✗"}`).join(", ");
     main.append(check);
   }
@@ -175,9 +180,13 @@ function row(t, index, count) {
   if (t.conversation) {
     const open = document.createElement("a");
     open.className = "button small-button";
-    open.href = `#ask/${t.conversation}`;
-    open.textContent = t.state === "running" ? "Watch" : "Answer";
+    open.href = `#ask/watch/${t.conversation}`;
+    open.textContent = t.state === "running" ? "Watch" : t.state === "queued" ? "Last run" : "See what it did";
+    open.title = "Its log: what the model is doing, or did";
     actions.append(open);
+  }
+  if (editable) {   // (Save keeps it in the list without running it; a finished one goes back in as a fresh run)
+    actions.append(button("Edit", () => openDialog(t), "Change this task's prompt and settings"));
   }
   if (["done", "failed", "stopped"].includes(t.state) && t.conversation) {
     actions.append(button("Run again", async () => {
@@ -363,6 +372,7 @@ async function openDialog(task) {
   formError("");
   $("task-dialog-title").textContent = task ? "Change this task" : "Add a task";
   $("task-save").textContent = task ? "Save" : "Add";
+  $("task-edit-note").hidden = !(task && task.state === "done");
   $("task-remove").hidden = !task;
   // a new task starts from the last one's settings (or Ask's), so a list of similar tasks is quick to make
   const last = JSON.parse(localStorage.getItem("codeai-task-last") || "null") || {
