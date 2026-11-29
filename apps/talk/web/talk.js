@@ -458,7 +458,8 @@ async function showListening(data) {
   if (fresh.length) shownLog = fresh[fresh.length - 1].time * 1000;
 }
 
-// Code AI's model, kept loaded for talking (server/thinker.py); asks before replacing a bigger one.
+// Octavia's thinking model (Code AI's, kept loaded by her app; asked through /api/thinking-model); asks before
+// replacing a bigger one.
 async function showThinking(data) {
   data ||= await fetch("api/thinking-model").then((r) => r.json()).catch(() => null);
   if (!data) return;

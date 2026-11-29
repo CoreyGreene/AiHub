@@ -8,7 +8,7 @@ conversation out of its speakers, with no page open.
              "model":  a wake word model (openWakeWord, a few MB, on the processor), for "Hey Jarvis".
              Nothing said is kept or sent.
   listening  after the wake word (a chime), what you say is recorded until you pause
-  thinking   written down (Whisper) and answered (brain.py), a sentence at a time
+  thinking   written down (Whisper) and answered by Octavia (her.py), a sentence at a time
   speaking   played through the speakers; talking over it stops it and listens (see _conversation)
 After an answer it listens a little longer for a follow-up without the wake word. The end phrase
 returns it to waiting immediately.
@@ -23,7 +23,7 @@ from collections import deque
 
 import numpy as np
 
-from . import brain, devices, ears, phrase_examples, settings, turns
+from . import devices, ears, her, phrase_examples, settings, turns
 
 RATE = 16000
 FRAME = 1280  # 80 ms, what the wake word model reads at a time
@@ -152,6 +152,8 @@ class Listener:
             woke = waker.feed(frame, rms)
             if woke is not None:
                 waker.reset()
+                if not her.answering():  # she isn't there to answer: no chime, no reply
+                    continue
                 self._conversation(waker, woke)
                 waker.reset()
                 self.state = "waiting"
@@ -363,7 +365,8 @@ class _Speech:
 
 
 class _Answer:
-    """Her answer to what you said: worked out in its own thread (brain.turn), so the microphone is heard meanwhile;
+    """Her answer to what you said: worked out in its own thread (her.turn: Octavia thinks, Talk speaks), so the
+    microphone is heard meanwhile;
     its sentences are played one at a time (by the conversation)."""
 
     def __init__(self, history: list[dict], text: str, voice_id: str):
@@ -382,7 +385,7 @@ class _Answer:
 
     def _run(self, history, text, voice_id) -> None:
         try:
-            for event in brain.turn(history, text, voice_id, self.cancelled.is_set):
+            for event in her.turn(history, text, voice_id, self.cancelled.is_set):
                 self.events.put(event)
         except Exception as err:  # said on the page; the conversation goes on
             self.events.put({"error": f"Couldn't answer ({type(err).__name__})."})

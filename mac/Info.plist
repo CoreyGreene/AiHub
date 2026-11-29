@@ -18,8 +18,6 @@
   <string>AI Hub listens for your voice: Talk's Always listening, and the mic buttons on its pages.</string>
   <key>NSBluetoothAlwaysUsageDescription</key>
   <string>AI Hub's Lights tool talks to your lights over Bluetooth.</string>
-  <key>NSAppleEventsUsageDescription</key>
-  <string>AI Hub asks Finder whether there's anything in the Trash, for your assistant on the desktop.</string>
   <key>NSLocalNetworkUsageDescription</key>
   <string>AI Hub lets your phone open it over your home network.</string>
   <key>NSAppTransportSecurity</key>

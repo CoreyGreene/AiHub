@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
-NAMED = ("persona", "wake_phrase", "end_phrase", "end_phrase_aliases")  # {name} in these is the assistant's name
+NAMED = ("wake_phrase", "end_phrase", "end_phrase_aliases")  # {name} in these is the assistant's name
 
 
 def raw() -> dict:
@@ -28,17 +28,13 @@ def get() -> dict:
         value = data.get(key)
         data[key] = [v.replace("{name}", name) for v in value] if isinstance(value, list) else \
             value.replace("{name}", name) if isinstance(value, str) else value
-    return data
+    from . import her  # while Octavia is open: her name, phrases and voice, as she says them
+    return her.overlay(data)
 
 
 def models_folder() -> Path:
     folder = Path(get()["models_dir"]).expanduser()
     return folder if folder.is_absolute() else ROOT / folder
-
-
-def hub_url() -> str:
-    """AiHub, which Talk asks to think (Code AI's model) and to do things (the other tools)."""
-    return os.environ.get("AIHUB_URL") or get()["hub_url"]
 
 
 def set_local(key: str, value) -> None:

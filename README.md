@@ -1,7 +1,8 @@
 # AiHub
 
 One website for local AI tools: a page of tiles (Image AI, 3D AI, Code AI, Movie AI, Talk). Open a tile and that tool
-starts and shows its own pages. A bar at the top of every page shows what's running and how much memory it uses,
+starts and shows its own pages. Your assistant, Octavia, is her own app (the Octavia repo): she uses these tools, and
+her tile here opens her pages while she's open. A bar at the top of every page shows what's running and how much memory it uses,
 with a Stop button. Every prompt box gets a 🎤 button: say it, and the words are typed in (Whisper, on this
 Mac). Browsers allow the mic only on a secure page, so for now that's on the Mac itself (`localhost`).
 

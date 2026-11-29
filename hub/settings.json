@@ -10,14 +10,14 @@
   "_safety_models": "The folder inside models_dir holding the nudity checkers, shared by every tool that checks pictures or videos. Each tool is told where it is when it starts.",
   "safety_models": "SafetyModels",
 
-  "_avatar": "Octavia on the desktop (the Mac app): her 3D model, a GLB in models_dir/<folder>, rigged with Mixamo bone names. height_px: how tall she stands on screen. texture_px: the lighter copy's pictures (hub/avatar.py).",
-  "avatar": {"folder": "AvatarModels", "model": "Octavia.glb", "height_px": 230, "texture_px": 2048},
-
-  "_pages": "Tiles for pages, not tools: shown before the tools. href: where it opens. follows: the tool whose state its tile shows.",
+  "_pages": "Tiles for pages, not tools: shown before the tools. href: where it opens. follows: the tool whose state its tile shows (or octavia: whether she's open).",
   "pages": [
-    {"name": "AI Assistant", "href": "/talk/assistant.html", "follows": "talk",
-     "about": "Your assistant: her name, personality, voice, thinking model and how she looks on the desktop"}
+    {"name": "Octavia", "href": "/octavia/", "follows": "octavia",
+     "about": "Your assistant (her own app on the Mac): her name, personality, voice, thinking model and how she looks"}
   ],
+
+  "_octavia": "Octavia, your assistant: her own app (the Octavia repo), not one of these tools. While she's open on the Mac, her pages are passed through at /octavia/ (her server's port), and Talk answers her name.",
+  "octavia": {"port": 8090},
 
   "_apps": "The tiles, in order. folder: the tool's folder (with its own start.py and .venv). port: where it runs on this computer only (the hub passes its pages through). models: its folder inside models_dir. about: the line on the tile. tile: false = no tile (a helper the hub starts itself).",
   "apps": [

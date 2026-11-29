@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
-from . import apps, avatar, settings
+from . import apps, settings
 
 WEB = Path(__file__).resolve().parent / "web"
 BAR = b'<script src="/hub/bar.js" defer></script>'
@@ -59,8 +59,22 @@ def tiles():
 
 
 @app.get("/hub/api/status")
-def status():
-    return {**apps.status(), "pages": settings.get().get("pages", [])}
+async def status():
+    return {**apps.status(), "pages": settings.get().get("pages", []), "octavia": {"state": await _octavia_state()}}
+
+
+# ---- Octavia: her own app (the Octavia repo), not one of the hub's tools: the hub never starts her. While
+# she's open, her pages are passed through here as a tool's are (/octavia/...), so they work from the phone too ----
+def _octavia_port() -> int:
+    return (settings.get().get("octavia") or {}).get("port", 8090)
+
+
+async def _octavia_state() -> str:
+    try:
+        r = await client.get(f"http://127.0.0.1:{_octavia_port()}/api/here", timeout=0.5)
+        return "running" if r.status_code == 200 else "stopped"
+    except httpx.HTTPError:
+        return "stopped"
 
 
 def _app_or_404(app_id: str) -> dict:
@@ -97,190 +111,6 @@ def stop(app_id: str):
     tool = _app_or_404(app_id)
     apps.stop(tool)
     return {"state": apps.state(tool)}
-
-
-@app.get("/hub/api/avatar")
-def avatar_info():
-    """The assistant on the desktop: her 3D model (and the others to pick from), how tall, how lively."""
-    return avatar.info()
-
-
-class AvatarRequest(BaseModel):
-    model: str | None = None  # a GLB file in her folder
-    height_px: int | None = None
-    lively: str | None = None  # still / calm / lively
-    mouth: dict | None = None  # where her mouth is on this model (the viewer's Mark her mouth)
-
-
-@app.post("/hub/api/avatar")
-def avatar_change(req: AvatarRequest):
-    """Change her (the AI Assistant page, the Mac app's menu). Her window picks it up within a few seconds."""
-    try:
-        return avatar.change(req.model, req.height_px, req.lively, req.mouth)
-    except ValueError as err:
-        raise HTTPException(400, str(err)) from err
-
-
-@app.get("/hub/api/avatar/model")
-async def avatar_model():
-    path = await asyncio.to_thread(avatar.light_copy)  # the first time makes the lighter copy (a few seconds)
-    if path is None:
-        raise HTTPException(404, "Octavia's model isn't there (avatar in hub/settings.json).")
-    return FileResponse(path, media_type="model/gltf-binary", headers={"cache-control": "no-cache"})
-
-
-class GoRequest(BaseModel):
-    place: str  # left / right / middle / other_monitor
-
-
-@app.post("/hub/api/avatar/go")
-async def avatar_go(req: GoRequest):
-    """Send her somewhere on the desktop (Talk's go_to, the AI Assistant page's buttons): her window walks her there."""
-    try:
-        return {"message": avatar.go(req.place)}
-    except ValueError as err:
-        raise HTTPException(409, str(err)) from err
-
-
-@app.get("/hub/api/avatar/moves")
-def avatar_moves():
-    """Her moves (built in, and added), and how a new one is written (for Talk, when it has a model write one)."""
-    return {"moves": avatar.known_moves(), "guide": avatar.guide()}
-
-
-@app.get("/hub/api/avatar/moves/{name}")
-def avatar_move(name: str):
-    """One added move, as saved (to change it)."""
-    found = avatar.saved_move(name)
-    if found is None:
-        raise HTTPException(404, f"There's no added move called {name}.")
-    return found
-
-
-class MoveRequest(BaseModel):
-    move: dict
-    play: bool = True  # play it on the desktop now (Talk plays it itself, waiting until it's done)
-
-
-@app.post("/hub/api/avatar/moves")
-async def avatar_add_move(req: MoveRequest):
-    """A new move (or a better one by the same name): checked, kept, and played on the desktop now. 400 says what's
-    wrong with it, in plain words, so its writer can try again."""
-    try:
-        move = avatar.check_move(req.move)
-    except ValueError as err:
-        raise HTTPException(400, str(err)) from err
-    try:
-        move = avatar.save_move(move)
-    except ValueError as err:
-        raise HTTPException(409, str(err)) from err
-    if not req.play:
-        return {"move": move, "message": f"Learned it: {move['title']}."}
-    try:
-        avatar.play(move["name"], move)
-        said = f"Learned it, and doing it now: {move['title']}."
-    except ValueError as err:  # not on the desktop: kept for later
-        said = f"Learned it: {move['title']}. {err}"
-    return {"move": move, "message": said}
-
-
-class OffRequest(BaseModel):
-    off: bool
-
-
-@app.post("/hub/api/avatar/moves/{name}/off")
-async def avatar_move_off(name: str, req: OffRequest):
-    """Turn one of her moves off (she never does it on her own) or back on: kept in her folder's moves.json."""
-    try:
-        return {"message": avatar.set_off(name, req.off), "moves": avatar.known_moves()}
-    except ValueError as err:
-        raise HTTPException(404, str(err)) from err
-
-
-@app.delete("/hub/api/avatar/moves/{name}")
-async def avatar_move_remove(name: str):
-    """Delete an added move (her own ones can only be turned off)."""
-    try:
-        return {"message": avatar.remove_move(name), "moves": avatar.known_moves()}
-    except ValueError as err:
-        raise HTTPException(409, str(err)) from err
-
-
-class PlayedRequest(BaseModel):
-    id: str
-    done: bool
-
-
-@app.post("/hub/api/avatar/played")
-async def avatar_played(req: PlayedRequest):
-    """Her window: a move asked for has ended (done: finished, not stopped early)."""
-    avatar.played(req.id, req.done)
-    return {"ok": True}
-
-
-class DockRequest(BaseModel):
-    here: bool = False
-    trash: int = -1
-    icons: list[str] = []
-
-
-@app.get("/hub/api/avatar/dock")
-def avatar_dock_info():
-    """The Dock on her screen, as her window last said: {here, trash (things in it, -1 unknown), icons (names)}."""
-    return avatar.dock()
-
-
-@app.post("/hub/api/avatar/dock")
-async def avatar_dock(req: DockRequest):
-    return avatar.dock(req.model_dump())
-
-
-class PlayRequest(BaseModel):
-    name: str
-    target: str = ""    # a Dock icon, for a move at the Dock
-    wait: bool = False  # answer only once she has finished it (walking there and all), up to 90 seconds
-
-
-@app.post("/hub/api/avatar/play")
-async def avatar_play(req: PlayRequest):
-    """Have her do one of her moves on the desktop now."""
-    try:
-        if req.wait:
-            return {"message": await avatar.play_and_wait(req.name, target=req.target)}
-        return {"message": avatar.play(req.name, target=req.target)}
-    except ValueError as err:
-        raise HTTPException(409, str(err)) from err
-
-
-class ScreensRequest(BaseModel):
-    count: int
-
-
-@app.post("/hub/api/avatar/screens")
-async def avatar_screens(req: ScreensRequest):
-    """Her window says how many screens the Mac has (so other_monitor knows if there's one to go to)."""
-    avatar.screens(req.count)
-    return {"count": req.count}
-
-
-@app.get("/hub/api/avatar/events")
-async def avatar_events():
-    """Her desktop window listens here for where to go: server-sent events {go: place}."""
-    queue = avatar.listen()
-
-    async def events():
-        try:
-            yield ": hello\n\n"
-            while True:
-                try:
-                    event = await asyncio.wait_for(queue.get(), 15)
-                    yield f"data: {json.dumps(event)}\n\n"
-                except asyncio.TimeoutError:
-                    yield ": still here\n\n"
-        finally:
-            avatar.stop_listening(queue)
-
-    return StreamingResponse(events(), media_type="text/event-stream", headers={"cache-control": "no-cache"})
 
 
 class RoomRequest(BaseModel):
@@ -325,7 +155,40 @@ async def listen(request: Request):
     return JSONResponse(answer.json(), answer.status_code)
 
 
+@app.get("/hub/octavia-phone.html")
+def octavia_phone():
+    """The iPhone app's old address for her face: hers now."""
+    return RedirectResponse("/octavia/octavia-phone.html")
+
+
 app.mount("/hub", StaticFiles(directory=WEB), name="hub")
+
+
+@app.api_route("/octavia", methods=["GET", "HEAD"])
+def octavia_root():
+    return RedirectResponse("/octavia/")
+
+
+@app.api_route("/octavia/{path:path}", methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
+async def octavia(path: str, request: Request):
+    """Her pages and her api, while she's open on the Mac; else a page (or a 503) saying to open her."""
+    full_screen = path in ("octavia.html", "octavia-phone.html")  # her desktop window, the iPhone app's face: no bar
+    passed = await _pass_through(request, _octavia_port(), path, "octavia", bar=not full_screen)
+    if passed is not None:
+        return passed
+    if request.method == "GET" and "text/html" in request.headers.get("accept", ""):
+        return HTMLResponse(_octavia_closed(), headers={"cache-control": "no-store"})
+    return JSONResponse({"detail": "Octavia isn't open on the Mac. Open her to use this."}, 503)
+
+
+def _octavia_closed() -> str:
+    return ("<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' "
+            "content='width=device-width, initial-scale=1'><title>Octavia</title><link rel='stylesheet' "
+            "href='/hub/app.css'></head><body><main><h1>Octavia</h1><p class='muted'>She isn't open on the Mac. "
+            "Open the Octavia app there, then come back to this page.</p><p><a href='/'>Back to the tools</a></p>"
+            "</main><script>setInterval(async () => { const r = await fetch('/hub/api/status').then((r) => r.json())"
+            ".catch(() => null); if (r?.octavia?.state === 'running') location.reload(); }, 3000);</script>"
+            + BAR.decode() + "</body></html>")
 
 
 @app.api_route("/{app_id}", methods=["GET", "HEAD"])
@@ -344,7 +207,19 @@ async def tool(app_id: str, path: str, request: Request):
             return _waiting_page(tool)
         return JSONResponse({"detail": f"{tool['name']} isn't running. Open its tile to start it."}, 503)
 
-    url = f"http://127.0.0.1:{tool['port']}/{path}"
+    passed = await _pass_through(request, tool["port"], path, app_id)
+    if passed is not None:
+        return passed
+    if wants_page:
+        apps.start(tool)
+        return _waiting_page(tool)
+    return JSONResponse({"detail": f"{tool['name']} stopped."}, 503)
+
+
+async def _pass_through(request: Request, port: int, path: str, prefix: str, bar: bool = True) -> Response | None:
+    """The request passed to the program on that port, and its answer back (pages get the bar, unless bar is False);
+    None if nothing answers there."""
+    url = f"http://127.0.0.1:{port}/{path}"
     if request.url.query:
         url += "?" + request.url.query
     headers = [(k, v) for k, v in request.headers.items() if k.lower() not in HOP]
@@ -353,16 +228,13 @@ async def tool(app_id: str, path: str, request: Request):
         upstream = await client.send(
             client.build_request(request.method, url, headers=headers, content=body), stream=True)
     except httpx.ConnectError:
-        if wants_page:
-            apps.start(tool)
-            return _waiting_page(tool)
-        return JSONResponse({"detail": f"{tool['name']} stopped."}, 503)
+        return None
 
     out_headers = {k: v for k, v in upstream.headers.items() if k.lower() not in HOP}
     if out_headers.get("location", "").startswith("/"):
-        out_headers["location"] = f"/{app_id}" + out_headers["location"]
+        out_headers["location"] = f"/{prefix}" + out_headers["location"]
 
-    if upstream.headers.get("content-type", "").startswith("text/html"):
+    if bar and upstream.headers.get("content-type", "").startswith("text/html"):
         page = await upstream.aread()
         await upstream.aclose()
         page = _add_bar(page)

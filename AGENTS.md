@@ -14,10 +14,14 @@ the top of every page shows which tools are running, how much memory each uses, 
 | 3D AI | `apps/3d` | Pictures into textured 3D models with TRELLIS.2 (items and props) |
 | Code AI | `apps/code` | Ask the local language models; bulk runs, pipelines; an MCP connector for Claude |
 | Movie AI | `apps/movie` | Short videos with sound (LTX-2.5 on the Mac; Wan), from a prompt or a start picture |
-| Talk | `apps/talk` | Talk with your local AI: it hears (Whisper), thinks (Code AI's model), does things and answers out loud; Always listening for a wake word on the Mac. Also the 🎤 buttons' hearing |
-| Lights AI | `apps/lights` | The HALO Home lights over Bluetooth: on, off, brightness, warm/cool, per light, group or all; Talk uses it |
+| Talk | `apps/talk` | The ears and the voice: hears (Whisper: the 🎤 buttons), listens for Octavia's name on the Mac while she's open, and says her answers out loud |
+| Lights AI | `apps/lights` | The HALO Home lights over Bluetooth: on, off, brightness, warm/cool, per light, group or all; Octavia uses it |
 
 Each tool came from its own repo, history and all (`git subtree`), and keeps its own `AGENTS.md` and `README.md`.
+
+**Octavia**, the assistant, is her own app and repo (the Octavia repo): the mind and the body. AI Hub has
+the ears, the voice and the models. She thinks with Code AI's model, speaks and hears through Talk, and uses the
+tools through the hub; the hub never starts her.
 
 ## Run it
 
@@ -49,7 +53,7 @@ Ctrl+C stops the hub and every tool that's running.
   models are named in `trellis-mac/local-model/pipeline.json` (TRELLIS's own file, outside this repo). The nudity
   checkers are in one shared folder, `safety_models` in `hub/settings.json` (`SafetyModels`); the hub gives every tool
   `AIHUB_SAFETY_DIR`, and Image AI and Movie AI load their checkers from it.
-- **Making room:** Talk keeps Code AI's Gemma loaded while it runs; Code AI runs it beside its working model when
+- **Making room:** Octavia keeps Code AI's Gemma loaded while she's open; Code AI runs it beside its working model when
   both fit with `headroom_gb` (16) free. Before Image, Movie, 3D or Sound AI load a model, they call
   `POST /hub/api/make-room` (`aihub_room.py` in each); only if it won't fit does Code AI let go of models it isn't
   using (Gemma last).
@@ -61,49 +65,20 @@ Ctrl+C stops the hub and every tool that's running.
 - **Mic buttons:** `bar.js` adds a 🎤 under every `<textarea>` (also ones added later) when the page is a secure
   context (https or localhost). The recording goes to `/hub/api/listen`, which starts Talk if needed and passes it
   on; the words are added to the box.
-- **Autostart:** `autostart` in `hub/settings.local.json` lists tools started with the hub (Talk adds itself while
-  Always listening is on: `POST /hub/api/apps/{id}/autostart`). Tools are told the hub's address (`AIHUB_URL`).
+- **Autostart:** `autostart` in `hub/settings.local.json` lists tools started with the hub
+  (`POST /hub/api/apps/{id}/autostart`). Tools are told the hub's address (`AIHUB_URL`).
 - **Mac app:** `mac/` (Swift, AppKit + WKWebView, built by `mac/build.sh`, no Xcode project). Opening it starts the
   hub (`start.py`, which becomes the hub process, so a SIGINT stops its tools first) and shows the same pages in a
   window; Quit stops it, also a hub that was already running (started in Terminal, say). It owns the mic and Bluetooth
-  permissions for everything the hub starts.
-- **AI Assistant tile** (`pages` in `hub/settings.json`: tiles for pages, not tools): `apps/talk/web/assistant.html`.
-  Her name (`name` in Talk's settings; `{name}` in its persona and wake/goodbye phrases), personality (picked from
-  `personalities` in Talk's settings, or her own), voice and
-  thinking model are Talk's (`/talk/api/assistant`); her 3D model, size and liveliness are the hub's
-  (`/hub/api/avatar`, which her desktop window and the Mac app's menu follow).
-- **Her character** (`hub/web/avatar/`): `character.js` loads her and builds each frame's pose (an animation,
-  standing, talking motion); `mouth.js` moves her mouth: her lips and jaw part with her
-  voice (shapes worked out from where her mouth was marked: the viewer's Mark her mouth; `mouths` per model in
-  `avatar`), with her teeth and tongue drawn on a card just behind them. Shared by her desktop window and the viewer on the
-  AI Assistant page's Animations tab (`assistant.html#animations`, `apps/talk/web/assistant-viewer.js`: every animation, made
-  in code or from her model, in one list): get it right big there, and the desktop shows the same.
-- **Things she does on her own** (`hub/web/avatar/moves.js`: each move is plain data, keys of poses that say where
-  her limbs point; `activities.js` plays them, standing included, and puts her feet or seat on the floor): sit, read
-  (a book appears in her hands), stretch, look away, sit in a corner of the screen (`needs: "corner"`); on the Dock's
-  screen, buff a Dock icon's top with a cloth (sparkles) and rummage in the Trash, pulling out soda cans and dropping
-  or tossing them (only when it has something in it: then she turns to you, arms up). Things in her hands are a
-  move's `held` (a can or a cloth, from/to, dropped or thrown): dropped ones fall, bounce, lie a while and fade. Her desktop page picks one now and
-  then instead of a walk; talking to her stops it at once. The Mac app says where the Dock's icons are
-  (Accessibility; an estimate without it) and how full the Trash is (asking Finder). A move written the same way
-  as a JSON file in her models folder's `moves` folder is added to the list (`/hub/api/avatar` sends them).
-  Talk's `move` tool has Code AI's model write a new one on request (from `hub/web/avatar/moves-guide.md`); the hub
-  checks it (`avatar.check_move`), keeps it there and has her window play it. Moves turned off (never done on her
-  own) are listed in her models folder's `moves.json`; Talk's `moves_list` tool and the Animations tab's buttons
-  turn them off or on, or remove a learned one.
-- **Her model** was refined from the one in her folder's `original` folder (the scripts and their order are in
-  `original/refine`): one welded, smoother mesh, clean pictures, the original skeleton and animations.
-- **Sending her places:** Talk's `go_to` action (or the AI Assistant page's Send her buttons) calls
-  `POST /hub/api/avatar/go` {left, right, middle, other_monitor}; the hub passes it straight to her window
-  (`/hub/api/avatar/events`). For the other monitor: as she sets off, the Mac app opens her page on that screen too
-  (`octavia.html?arrive=left|right`, waiting off its edge); as she crosses, her page tells it where she is
-  (`mirror`), so she leaves one screen and comes onto the other at once; once she's off, that page is hers
-  (`takeOver`, its screen remembered) and the old one closes. If it wasn't ready in time, her window moves there and
-  she walks in from its edge. Her page and the app talk through a `octavia` message handler: the page says hello
-  (the app answers with the screens), prepare, mirror and move.
-- **Octavia on the desktop:** the Mac app's see-through window shows `hub/web/octavia.html` (three.js, vendored in
-  `hub/web/vendor/three`): her GLB (`avatar` in `hub/settings.json`, Mixamo bone names; `hub/avatar.py` serves a
-  lighter copy) walking about, and reacting to Talk's `/talk/api/live` (state and her voice's loudness).
+  permissions for everything the hub starts. Opened with `-AIHubHidden YES` (Octavia does, when she kicks it awake)
+  it starts without its window.
+- **Octavia** (her own app, the Octavia repo; see its AGENTS.md): while she's open she checks in with
+  Talk every few seconds (`POST /talk/api/assistant/here`: where to reach her, her name, phrases and voice). Talk
+  listens for her name only then, and checks she answers before it chimes; what you say goes to her as words
+  (`POST <her>/api/turn`) and Talk says her sentences (`apps/talk/server/her.py`). Talk's own `/api/turn` and
+  `/api/assistant` keep their shape (the iPhone app, the Talk page). Her pages pass through at `/octavia/...` while
+  she's open (her port: `octavia` in `hub/settings.json`; `/hub/octavia-phone.html` forwards there), and her tile
+  (`pages`) says whether she's open.
 - **Settings:** `hub/settings.json` (shared: tiles, ports, models folders) + `hub/settings.local.json` (this machine).
 
 ## Rules

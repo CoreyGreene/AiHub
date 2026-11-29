@@ -11,7 +11,7 @@ const WORDS = {
   not_set_up: "Not set up yet",
 };
 
-// a page's tile (the AI Assistant): opens its page, and shows the state of the tool it's part of
+// a page's tile (Octavia): opens its page, and shows the state of the tool it's part of (or whether she's open)
 function pageTile(page, data) {
   const a = document.createElement("a");
   a.className = "tile";
@@ -22,11 +22,12 @@ function pageTile(page, data) {
   about.className = "muted";
   about.textContent = page.about;
   a.append(name, about);
-  const tool = data.apps.find((t) => t.id === page.follows);
+  const tool = page.follows !== "octavia" ? data.apps.find((t) => t.id === page.follows)
+    : data.octavia?.state === "running" ? { state: "running" } : { state: "stopped", word: "Open her on the Mac" };
   if (tool) {
     const badge = document.createElement("span");
     badge.className = `badge ${tool.state === "running" ? "ready" : tool.state}`;
-    badge.textContent = WORDS[tool.state] || tool.state;
+    badge.textContent = tool.word || WORDS[tool.state] || tool.state;
     a.append(badge);
   }
   return a;

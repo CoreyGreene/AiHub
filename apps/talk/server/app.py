@@ -1,16 +1,20 @@
-"""Talk: talk with your local AI. It hears (Whisper), thinks (Code AI's model, through AiHub), does things (actions.py)
-and answers out loud (voice.py), a sentence at a time. Also the hub's mic buttons' hearing.
+"""Talk: the ears and the voice. It hears (Whisper: the hub's mic buttons, and the Talk page), listens for Octavia's
+name on the Mac while she's open (listener.py), passes what you say to her (her.py: her own app thinks and does
+things) and says her answer out loud (voice.py), a sentence at a time.
 
     GET  /                      the Talk page (web/)
     POST /api/transcribe        a recording (the body) -> {text, unfinished, noises}  (the mic buttons, and Talk)
     GET  /api/voices            {voices: [{id, name, about}], voice}           the voice picker
     POST /api/voice  {id}       pick the voice (kept on this machine)
     POST /api/say    {text, voice}        that text said, as audio/wav (to hear a voice)
-    POST /api/turn   {history, text, voice}  one turn, as lines of JSON as it goes (brain.py says which)
-    GET  /api/assistant          the AI Assistant page: {name, wake_phrase, end_phrase, persona, voice, voices, think_model}
-    POST /api/assistant {name?, persona?, voice?, think_model?}   change them (the phrases follow the name)
-    GET  /api/thinking-model     {state, model, bigger, message}: Code AI's model, kept loaded (thinker.py says which)
-    POST /api/thinking-model {load}  when a bigger model is loaded: load the talking model anyway, or keep it
+    POST /api/speak  {text, voice}        that text said out loud on the Mac's speakers, her mouth moving with it
+                                          (/api/live): Octavia's connector, when Claude has her say something
+    POST /api/turn   {history, text, voice}  one turn, as lines of JSON as it goes: Octavia answers, Talk speaks (her.py)
+    POST /api/assistant/here {url, name, wake_phrase, end_phrase, end_phrase_aliases, voice} | {url, gone}
+                                Octavia's check-in, every few seconds while she's open (her.py)
+    GET  /api/assistant          who answers: {name, wake_phrase, end_phrase, voice, here} (the iPhone app, the Talk page)
+    GET  /api/thinking-model     her thinking model (Code AI's, kept loaded by her app), asked of her
+    POST /api/thinking-model {load}  when a bigger model is loaded: load hers anyway, or keep it (passed to her)
     GET  /api/live               Always listening as it happens: server-sent events {state, level} (Octavia)
     GET  /api/listening          Always listening: {on, state, message, wake_word, log}
     POST /api/listening {on}     turn it on or off (kept on this machine)
@@ -27,7 +31,7 @@ from fastapi.responses import Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import actions, brain, devices, ears, phrase_examples, settings, thinker, turns, voice
+from . import devices, ears, her, phrase_examples, settings, turns, voice
 from .listener import LISTENER, _wav, _words, match
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -58,9 +62,22 @@ def _unloader():
 
 
 threading.Thread(target=_unloader, daemon=True).start()
-thinker.start()  # Code AI's model, loaded now and kept loaded while Talk runs
-if settings.get()["always_listening"]:
-    LISTENER.start()
+
+
+def _listen_while_shes_here():
+    """Always listening runs only while Octavia is open (she checks in): her name means nothing without her."""
+    while True:
+        want = settings.get()["always_listening"] and her.present()
+        if want and LISTENER.state == "off":
+            LISTENER.start()
+        elif not want and LISTENER.state != "off":
+            LISTENER.stop()
+            if settings.get()["always_listening"]:
+                LISTENER.message = "Listening starts when Octavia is open on the Mac."
+        time.sleep(2)
+
+
+threading.Thread(target=_listen_while_shes_here, daemon=True).start()
 
 
 @app.post("/api/transcribe")
@@ -115,6 +132,45 @@ async def say(req: SayRequest):
     return Response(wav, media_type="audio/wav")
 
 
+_saying = {"on": False, "level": 0.0}  # /api/speak, playing now: how loud (for /api/live)
+
+
+@app.post("/api/speak")
+async def speak(req: SayRequest) -> dict:
+    text = req.text.strip()[:500]
+    if not text:
+        raise HTTPException(400, "Nothing to say.")
+    if LISTENER.state in ("listening", "thinking", "speaking") or _saying["on"]:
+        raise HTTPException(409, "She's talking with you right now.")
+    wav = await _in_thread(voice.speak, text, req.voice or settings.get()["voice"])
+    await _in_thread(_out_loud, wav)
+    return {"said": text}
+
+
+def _out_loud(wav: bytes) -> None:
+    """Play it on the speakers Talk uses, and say how loud it is as it goes."""
+    import io
+    import wave
+
+    import numpy as np
+    import sounddevice as sd
+
+    with wave.open(io.BytesIO(wav)) as w:
+        rate, data = w.getframerate(), np.frombuffer(w.readframes(w.getnframes()), dtype="<i2")
+    _saying["on"] = True
+    try:
+        sd.play(data, rate, device=devices.pick("output")[0])
+        start, length = time.time(), len(data) / rate
+        while time.time() - start < length:
+            at = int((time.time() - start) * rate)
+            piece = data[max(0, at - rate // 20):at + rate // 20].astype(np.float32)
+            _saying["level"] = float(np.sqrt(np.mean(piece ** 2))) if len(piece) else 0.0
+            time.sleep(0.04)
+        sd.wait()
+    finally:
+        _saying.update(on=False, level=0.0)
+
+
 class TurnRequest(BaseModel):
     text: str
     history: list[dict] = []
@@ -135,7 +191,7 @@ def turn(req: TurnRequest):
     def lines():
         global _last_talk
         try:
-            for event in brain.turn(req.history[-40:], text, req.voice or settings.get()["voice"], stopped.is_set):
+            for event in her.turn(req.history[-40:], text, req.voice or settings.get()["voice"], stopped.is_set):
                 _last_talk = time.time()
                 yield json.dumps(event) + "\n"
         finally:
@@ -144,89 +200,27 @@ def turn(req: TurnRequest):
     return StreamingResponse(lines(), media_type="application/x-ndjson")
 
 
-class MoveRequest(BaseModel):
-    what: str
-    change: str = ""
-
-
-@app.post("/api/move")
-def try_move(req: MoveRequest) -> dict:
-    """Her move tool, without talking (for trying it): {message}."""
-    return {"message": actions.run("move", {"what": req.what, "change": req.change})}
-
-
-@app.get("/api/move/last")
-def last_move() -> dict:
-    """The last move the model wrote, as it wrote it, and what was wrong with it, if anything."""
-    return dict(actions.LAST_TRY)
-
-
 @app.get("/api/assistant")
 def assistant() -> dict:
-    """The AI Assistant page: her name (and the phrases that follow it), personality, voice and thinking model."""
-    s, raw = settings.get(), settings.raw()
-    return {"name": s["name"], "wake_phrase": s["wake_phrase"], "end_phrase": s["end_phrase"],
-            "persona": s["persona"], "voice": s["voice"], "voices": voice.voices(), "think_model": s["think_model"],
-            "always_listening": s["always_listening"], **_personalities(raw, s)}
-
-
-def _personalities(raw: dict, s: dict) -> dict:
-    """The ready-made personalities (their text with her name in it), and which one she has now ("" = her own)."""
-    import json as _json
-
-    shared = _json.loads((settings.ROOT / "server" / "settings.json").read_text())
-    name = raw.get("name") or "Octavia"
-    found = [{"id": p["id"], "name": p["name"], "about": p.get("about", ""),
-              "text": (p.get("text") or shared["persona"]).replace("{name}", name)}
-             for p in shared.get("personalities", [])]
-    now = " ".join(s["persona"].split())
-    return {"personalities": found, "personality": next((p["id"] for p in found if " ".join(p["text"].split()) == now), "")}
-
-
-class AssistantRequest(BaseModel):
-    name: str | None = None
-    persona: str | None = None
-    voice: str | None = None
-    think_model: str | None = None
-
-
-@app.post("/api/assistant")
-def set_assistant(req: AssistantRequest) -> dict:
-    """Change any of them (kept on this machine). The wake and goodbye phrases follow the name."""
+    """Who answers (the iPhone app, the Talk page): her name, phrases and voice, as she says them while she's open."""
     s = settings.get()
-    if req.name is not None:
-        name = " ".join(req.name.split())
-        if not 1 <= len(name) <= 30 or not all(c.isalpha() or c in " '-" for c in name):
-            raise HTTPException(400, "A name is 1 to 30 letters (spaces, ' and - are fine too).")
-        settings.set_local("name", name)
-    if req.persona is not None:
-        text = req.persona.strip()
-        if not text:
-            raise HTTPException(400, "Write a little about who she is and how she talks.")
-        # her name in it becomes {name}, so it follows her name if that changes
-        settings.set_local("persona", text.replace(settings.get()["name"], "{name}"))
-    if req.voice is not None:
-        if req.voice not in [v["id"] for v in voice.voices()]:
-            raise HTTPException(400, "There's no voice by that name.")
-        settings.set_local("voice", req.voice)
-    if req.think_model is not None and req.think_model != s["think_model"]:
-        settings.set_local("think_model", req.think_model)
-        thinker.changed()
-    return assistant()
+    return {"name": s["name"], "wake_phrase": s["wake_phrase"], "end_phrase": s["end_phrase"], "voice": s["voice"],
+            "here": her.present()}
 
 
 @app.get("/api/thinking-model")
 def thinking_model() -> dict:
-    return thinker.status()
+    """Her thinking model (Code AI's, kept loaded by her app): asked of her, for the Talk page."""
+    return her.ask("GET", "/api/thinking-model") or {"state": ""}
 
 
 class ThinkingModelRequest(BaseModel):
-    load: bool  # True: load the talking model over the bigger one; False: keep the bigger one
+    load: bool
 
 
 @app.post("/api/thinking-model")
 def answer_thinking_model(req: ThinkingModelRequest) -> dict:
-    return thinker.answer(req.load)
+    return her.ask("POST", "/api/thinking-model", {"load": req.load}) or {"state": ""}
 
 
 @app.get("/api/live")
@@ -238,7 +232,10 @@ async def live():
     async def events():
         last, beat = None, 0.0
         while True:
-            now = (LISTENER.state, round(min(1.0, LISTENER.voice / 6000), 2))
+            if _saying["on"]:  # /api/speak
+                now = ("speaking", round(min(1.0, _saying["level"] / 6000), 2))
+            else:
+                now = (LISTENER.state, round(min(1.0, LISTENER.voice / 6000), 2))
             if now != last or time.time() > beat:
                 yield f"data: {json.dumps({'state': now[0], 'level': now[1]})}\n\n"
                 last, beat = now, time.time() + 5
@@ -247,9 +244,20 @@ async def live():
     return StreamingResponse(events(), media_type="text/event-stream", headers={"cache-control": "no-cache"})
 
 
+@app.post("/api/assistant/here")
+def assistant_here(hello: dict) -> dict:
+    """Octavia checking in (every few seconds while she's open), or saying she's gone."""
+    return her.here(hello)
+
+
+@app.get("/api/assistant/here")
+def assistant_here_status() -> dict:
+    return her.status()
+
+
 @app.get("/api/listening")
 def listening() -> dict:
-    return LISTENER.status()
+    return {**LISTENER.status(), "her": her.status()}
 
 
 class ListeningRequest(BaseModel):
@@ -259,12 +267,14 @@ class ListeningRequest(BaseModel):
 @app.post("/api/listening")
 def set_listening(req: ListeningRequest) -> dict:
     settings.set_local("always_listening", req.on)
-    if req.on:
+    if req.on and her.present():
         LISTENER.start()
-    else:
+    elif not req.on:
         LISTENER.stop()
+    else:
+        LISTENER.message = "Listening starts when Octavia is open on the Mac."
     time.sleep(0.5)
-    return LISTENER.status()
+    return listening()
 
 
 @app.get("/api/devices")

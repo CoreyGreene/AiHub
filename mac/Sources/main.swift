@@ -11,9 +11,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var hub: Hub!
     private var hubWindow: HubWindow!
     private var phone: PhoneWindow!
-    private var octavia: OctaviaWindow!
-    private let octaviaShown = NSMenuItem(title: "Show Octavia", action: #selector(toggleOctavia), keyEquivalent: "")
-    private var octaviaLively: [NSMenuItem] = []
     private var statusItem: NSStatusItem!
     private let statusLine = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let startItem = NSMenuItem(title: "Start AI Hub", action: #selector(startHub), keyEquivalent: "")
@@ -30,12 +27,16 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hubWindow = HubWindow(home: hub.url)
         hubWindow.onClose = { [weak self] in self?.windowClosed() }
         phone = PhoneWindow(port: hub.port)
-        octavia = OctaviaWindow(hub: hub.url)
         buildMainMenu()
         buildStatusItem()
         hub.onChange = { [weak self] in self?.hubChanged() }
         hubWindow.showMessage("Starting AI Hub…")
-        hubWindow.show()
+        // opened by Octavia (when she kicks it awake: -AIHubHidden YES): no window, just the menu bar icon
+        if UserDefaults.standard.bool(forKey: "AIHubHidden") {
+            NSApp.setActivationPolicy(.accessory)
+        } else {
+            hubWindow.show()
+        }
         // ask for the mic once, for this app: Talk's Always listening and the 🎤 buttons use it through the hub
         if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
             AVCaptureDevice.requestAccess(for: .audio) { _ in }
@@ -77,15 +78,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .running:
             statusLine.title = hub.startedHere ? "AI Hub is running" : "AI Hub is running (started elsewhere)"
             hubWindow.goHome()
-            octavia.show()
         case .stopping:
-            octavia.hide()
             statusLine.title = "Stopping AI Hub and its tools…"
             hubWindow.showMessage("Stopping AI Hub…", "Stopping the tools it started.")
         case .stopped:
             statusLine.title = "AI Hub is stopped"
         case .failed(let why):
-            octavia.hide()
             statusLine.title = "AI Hub isn't running"
             if !quitting { hubWindow.showMessage("AI Hub isn't running", why + "\n\nChoose Start AI Hub in the menu bar to try again.") }
         }
@@ -136,22 +134,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(item("Open AI Hub", #selector(openWindow)))
         menu.addItem(item("Open on Your Phone…", #selector(openPhone)))
         menu.addItem(.separator())
-        // Octavia on the desktop: shown or not, and how much she walks about on her own
-        let her = NSMenu()
-        octaviaShown.target = self
-        her.addItem(octaviaShown)
-        her.addItem(.separator())
-        for lively in OctaviaWindow.Lively.allCases {
-            let choice = item(lively.title, #selector(pickLively(_:)))
-            choice.representedObject = lively.rawValue
-            octaviaLively.append(choice)
-            her.addItem(choice)
-        }
-        let herItem = NSMenuItem(title: "Octavia", action: nil, keyEquivalent: "")
-        herItem.submenu = her
-        her.delegate = self
-        menu.addItem(herItem)
-        menu.addItem(.separator())
         menu.addItem(loginItem)
         menu.addItem(.separator())
         menu.addItem(item("Quit AI Hub", #selector(NSApplication.terminate(_:)), "q", target: NSApp))
@@ -162,21 +144,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
-        octaviaShown.state = octavia.shown ? .on : .off
-        for choice in octaviaLively {
-            choice.state = choice.representedObject as? String == octavia.lively.rawValue ? .on : .off
-        }
-    }
-
-    @objc private func toggleOctavia() {
-        octavia.shown.toggle()
-        if octavia.shown, hub.state != .running { octavia.hide() }  // she comes once the hub runs
-    }
-
-    @objc private func pickLively(_ sender: NSMenuItem) {
-        if let value = sender.representedObject as? String, let lively = OctaviaWindow.Lively(rawValue: value) {
-            octavia.lively = lively
-        }
     }
 
     @objc private func openPhone() { phone.show() }
