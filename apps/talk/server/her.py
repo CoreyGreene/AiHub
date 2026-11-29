@@ -13,12 +13,13 @@ import time
 
 import httpx
 
-from . import voice
+from . import ears, voice
 
 FRESH = 15  # seconds since her last check-in that she still counts as here
 HELLO = ("name", "wake_phrase", "end_phrase", "end_phrase_aliases", "voice")
 
 _her = {"url": "", "at": 0.0, "hello": {}}
+_warm_state = {"done": False}  # her voice and Whisper loaded since she arrived
 
 
 def here(hello: dict) -> dict:
@@ -30,16 +31,29 @@ def here(hello: dict) -> dict:
         arrived = not present()
         _her.update(url=str(hello.get("url") or "").rstrip("/"), at=time.time(),
                     hello={k: hello[k] for k in HELLO if hello.get(k)})
-        if arrived and hello.get("voice"):  # she's just opened: have her voice ready before you talk to her
-            threading.Thread(target=_warm, args=(hello["voice"],), daemon=True).start()
+        if arrived:  # she's just opened: have Whisper and her voice ready before you say her name
+            _warm_state["done"] = False
+            threading.Thread(target=_warm, args=(hello.get("voice") or "",), daemon=True).start()
     return status()
 
 
 def _warm(voice_id: str) -> None:
+    import io
+    import wave
+
     try:
-        voice.speak("Hi.", voice_id)
+        quiet = io.BytesIO()
+        with wave.open(quiet, "wb") as w:  # half a second of silence: enough to load Whisper
+            w.setnchannels(1), w.setsampwidth(2), w.setframerate(16000), w.writeframes(b"\0" * 16000)
+        ears.transcribe(quiet.getvalue(), "audio/wav")
+    except Exception:  # (nothing heard in silence: fine, it's loaded)
+        pass
+    try:
+        if voice_id:
+            voice.speak("Hi.", voice_id)
     except Exception:  # (it loads when she first speaks, then)
         pass
+    _warm_state["done"] = True
 
 
 def present() -> bool:
@@ -47,7 +61,8 @@ def present() -> bool:
 
 
 def status() -> dict:
-    return {"here": present(), "url": _her["url"] if present() else "", "name": _her["hello"].get("name", "")}
+    return {"here": present(), "url": _her["url"] if present() else "", "name": _her["hello"].get("name", ""),
+            "warm": _warm_state["done"]}
 
 
 def answering() -> bool:

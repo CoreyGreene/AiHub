@@ -247,8 +247,11 @@ async def live():
 
 @app.post("/api/assistant/here")
 def assistant_here(hello: dict) -> dict:
-    """Octavia checking in (every few seconds while she's open), or saying she's gone."""
-    return her.here(hello)
+    """Octavia checking in (every few seconds while she's open), or saying she's gone. The answer says whether Talk
+    is ready for her: Whisper and her voice loaded (warm), and listening for her name (or Always listening is off)."""
+    found = her.here(hello)
+    listening = LISTENER.state != "off" or not settings.get()["always_listening"]
+    return {**found, "listening": listening, "ready": found["warm"] and listening}
 
 
 @app.get("/api/assistant/here")
