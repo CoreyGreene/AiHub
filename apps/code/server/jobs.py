@@ -398,6 +398,31 @@ def _fresh_thinking(job: dict, m: dict, state: dict, level: str = "") -> None:
     state["loops"] = 0
 
 
+def _story_budget(state: dict, story: dict, work: str) -> str:
+    """A story's thinking budget from the size of the files it names (its Files: line), now that the research has
+    written it: settings' story_thinking per_line tokens a line, at most its `most`. The task's own Thinking level is
+    the least (and a level with no budget stays unlimited). Says what it set, for the steps; "" when unchanged."""
+    least = state["budget"]
+    if not least or not work:
+        return ""
+    rule = settings.get().get("story_thinking") or {}
+    per_line, most = float(rule.get("per_line", 12)), int(rule.get("most", 48000))
+    lines, counted = 0, 0
+    for name, _new in _story_files(story.get("detail", "")):
+        path = name if os.path.isabs(name) else os.path.join(work, name)
+        try:
+            with open(path, "rb") as f:
+                lines += sum(1 for _ in f)
+            counted += 1
+        except OSError:
+            continue   # (a new file, or a name that isn't one)
+    worked_out = min(most, int(lines * per_line))
+    if worked_out <= least:
+        return f"{least:,} tokens (its Thinking level; {lines:,} lines in {counted} file(s))"
+    state["budget"] = worked_out
+    return f"{worked_out:,} tokens ({lines:,} lines in its {counted} file(s); its Thinking level's {least:,} is the least)"
+
+
 def _learned(job: dict, since: int = 0, notes: bool = True) -> str:
     """What the first try found, for its plan: the files it read, what it searched, and the end of its notes.
     since: its steps from there on (a research part's own); notes False: without the notes (given apart)."""
@@ -762,6 +787,7 @@ def _split(job_id, job, instructions, definitions, state, has_editor, question) 
     limit = job["limit"]
     research, work_model = job["research_model"], job["work_model"]
     names = {i: (settings.model(i) or {}).get("name", i) for i in (research, work_model)}
+    research_name = names[research]
     system = {"role": "system", "content": instructions}
     looking = [d for d in definitions if d in tools.DEFINITIONS or d is finder.DEFINITION]
     work = job.get("work_folder", "")
@@ -776,7 +802,7 @@ def _split(job_id, job, instructions, definitions, state, has_editor, question) 
         stories = [{"title": x["title"], "detail": x.get("detail", "")} for x in resume["stories"]]
         start = max(1, min(int(resume.get("start_at") or 1), len(stories)))
         size = resume.get("size", "")
-        names[research] = "earlier research"
+        research_name = "earlier research"   # (not names[research]: the same model can do both)
         _say(job_id, f"**Picked up from earlier research: {len(stories)} stor{'y' if len(stories) == 1 else 'ies'}"
                      + (f", starting at story {start} (" + ("story 1 was" if start == 2 else f"stories 1 to {start - 1} were")
                         + " done before, in this worktree)" if start > 1 else "") + ".**\n\n" + "\n\n".join(
@@ -784,9 +810,9 @@ def _split(job_id, job, instructions, definitions, state, has_editor, question) 
     else:
         # --- research
         m = settings.model(research) or {}
-        _say(job_id, f"**Research ({names[research]}): reading the project, then writing the stories.**\n\n")
+        _say(job_id, f"**Research ({research_name}): reading the project, then writing the stories.**\n\n")
         _update(job_id, message="", plan={"phase": "planning", "kind": "stories", "steps": [], "minutes": limit,
-                                          "research": names[research], "work": names[work_model]})
+                                          "research": research_name, "work": names[work_model]})
         _fresh_thinking(job, m, state, job.get("research_thinking", ""))
         text = _fill_research(question, testing) + finder.head_start(work, question)
         before, thinking_before = len(job["answer"]), len(job["thinking"])
@@ -829,7 +855,7 @@ def _split(job_id, job, instructions, definitions, state, has_editor, question) 
                 stories = again
             else:
                 _say(job_id, "\n\n*(The rewrite was no better: the stories as first written are used.)*")
-    _update(job_id, plan={"phase": "steps", "kind": "stories", "minutes": limit, "research": names[research],
+    _update(job_id, plan={"phase": "steps", "kind": "stories", "minutes": limit, "research": research_name,
                           "work": names[work_model], "size": size,
                           "steps": [{"text": x["title"], "detail": x["detail"],
                                      "state": "done" if n < start else "waiting",
@@ -852,6 +878,11 @@ def _split(job_id, job, instructions, definitions, state, has_editor, question) 
         _set_plan(job_id, step=n, state="working")
         _update(job_id, message="")
         _fresh_thinking(job, m, state)
+        sized = _story_budget(state, story, work)   # (worked out now the research has written it)
+        if sized:
+            with _lock:
+                job["steps"].append({"tool": "budget", "arguments": {}, "ok": True,
+                                     "summary": f"story {n}'s thinking: {sized}"})
         _say(job_id, f"\n\n---\n**Story {n} of {len(stories)}:** {story['title']}\n\n")
         before = len(job["answer"])
         head = finder.head_start(work, story["title"] + "\n" + story["detail"])
@@ -897,6 +928,7 @@ def _split(job_id, job, instructions, definitions, state, has_editor, question) 
                 fix = (f"After story {n}, the project's checks failed:\n\n{report}\n\nFix what they report (in this "
                        "story's changes), then finish with a short note of what you fixed.")
                 _fresh_thinking(job, m, state)
+                _story_budget(state, story, work)
                 if job.get("one_conversation") and talk is not None:
                     talk.append({"role": "user", "content": fix})
                     finish = _talk(job_id, job, m, talk, definitions, state, has_editor, time.time() + limit * 60)
