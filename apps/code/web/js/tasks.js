@@ -305,13 +305,19 @@ function showThinking(value = "") {
   $("task-thinking-field").hidden = !levels.length;
   const select = $("task-thinking");
   select.innerHTML = "";
-  for (const t of levels) select.add(new Option(t.label, t.id));
+  for (const t of levels) select.add(new Option(leastLabel(t.label, $("task-split").checked), t.id));
   if (levels.some((t) => t.id === value)) select.value = value;
 }
+
+// With research, a level's budget is each story's least (more for a story with big files: jobs.py _story_budget)
+const leastLabel = (label, least) => least ? label.replace(/\bup to\b/i, "at least") : label;
 $("task-model").addEventListener("change", () => showThinking());
 function showTaskSplit() {
   $("task-split-models").hidden = !$("task-split").checked;
   $("task-model-label").textContent = $("task-split").checked ? "Working model" : "Model";
+  $("task-thinking-label").textContent = $("task-split").checked ? "Minimum thinking, each story" : "Thinking";
+  $("task-thinking-least").hidden = !$("task-split").checked;
+  showThinking($("task-thinking").value);   // (its choices say "at least" with research)
   $("task-plan-first").closest(".switch-row").hidden = $("task-split").checked;   // (research comes first anyway)
   showTaskPlanTime();
 }
@@ -548,7 +554,7 @@ function pickupThinking(value = "") {
   $("pickup-thinking-field").hidden = !levels.length;
   const select = $("pickup-thinking");
   select.innerHTML = "";
-  for (const t of levels) select.add(new Option(t.label, t.id));
+  for (const t of levels) select.add(new Option(leastLabel(t.label, true), t.id));
   if (levels.some((t) => t.id === value)) select.value = value;
 }
 $("pickup-model").addEventListener("change", () => pickupThinking());

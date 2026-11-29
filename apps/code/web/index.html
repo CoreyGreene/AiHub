@@ -472,8 +472,9 @@
         </label>
       </div>
       <label class="field" id="task-thinking-field">
-        <span class="label">Thinking</span>
+        <span class="label" id="task-thinking-label">Thinking</span>
         <select id="task-thinking" class="text-input"></select>
+        <span id="task-thinking-least" class="muted small" hidden>With research, this is the least each story gets: a story whose files are big gets more (15 tokens a line).</span>
       </label>
       <label class="field">
         <span class="label">Time limit</span>
@@ -555,8 +556,9 @@
         <select id="pickup-model" class="text-input"></select>
       </label>
       <label class="field" id="pickup-thinking-field">
-        <span class="label">Thinking</span>
+        <span class="label">Minimum thinking, each story</span>
         <select id="pickup-thinking" class="text-input"></select>
+        <span class="muted small">The least each story gets: a story whose files are big gets more (15 tokens a line).</span>
       </label>
       <label class="field">
         <span class="label">Time limit, each story</span>
