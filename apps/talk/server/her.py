@@ -8,6 +8,7 @@ more that she answers (answering()): if she doesn't, there's no chime and no rep
 """
 
 import json
+import threading
 import time
 
 import httpx
@@ -26,9 +27,19 @@ def here(hello: dict) -> dict:
         if hello.get("url") in ("", None, _her["url"]):
             _her.update(url="", at=0.0, hello={})
     else:
+        arrived = not present()
         _her.update(url=str(hello.get("url") or "").rstrip("/"), at=time.time(),
                     hello={k: hello[k] for k in HELLO if hello.get(k)})
+        if arrived and hello.get("voice"):  # she's just opened: have her voice ready before you talk to her
+            threading.Thread(target=_warm, args=(hello["voice"],), daemon=True).start()
     return status()
+
+
+def _warm(voice_id: str) -> None:
+    try:
+        voice.speak("Hi.", voice_id)
+    except Exception:  # (it loads when she first speaks, then)
+        pass
 
 
 def present() -> bool:

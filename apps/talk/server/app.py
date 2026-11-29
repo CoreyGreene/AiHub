@@ -58,7 +58,8 @@ def _unloader():
             # listening for a wake phrase uses Whisper all the time: keep it then
             if not (LISTENER.state == "waiting" and settings.get()["wake_mode"] == "phrase"):
                 ears.unload()
-            voice.unload()
+            if not her.present():  # while she's open, her voice stays ready
+                voice.unload()
 
 
 threading.Thread(target=_unloader, daemon=True).start()
