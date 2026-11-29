@@ -19,6 +19,9 @@
   "picture_group": "Talk",
   "_notes": "Notes Talk adds to when asked (\"add to my game notes: ...\"). Each name is its own file in notes_folder (made when first used; no name = notes.md there), unless notes ({name: path}, in settings.local.json since they're this machine's paths) sends that name somewhere else.",
   "notes": {},
+  "_game_story_tests": "Game stories (\"add a game story: ...\"): the game's tests Talk may pick for a story's Done when line, {test name: what it checks}. In settings.local.json (they're the game's). Empty: Done when is just \"the game builds\". game_stories_file: where the stories go (default game-stories.md in notes_folder).",
+  "game_story_tests": {},
+  "game_stories_file": "",
   "notes_folder": "notes",
   "_voices": "The voices to pick from: id, name (shown), model (a folder in models_dir), voice (the model's own name for it), lang_code (Kokoro: a = American, b = British), instruct (Qwen3-TTS: how to say it), about. The first is the default.",
   "voices": [

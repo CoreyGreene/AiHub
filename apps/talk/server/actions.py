@@ -194,6 +194,73 @@ def add_note(note: str, file: str = "") -> str:
     return f"Added to the {name} notes ({count} so far): {note}"
 
 
+# ---------- game stories: a task said aloud, written the way Code AI's Task queue takes it ----------
+
+SIZES = ("small", "medium", "large")
+
+
+def _stories_path():
+    from pathlib import Path
+
+    named = settings.get().get("game_stories_file") or ""
+    if named:
+        return Path(named).expanduser()
+    return _notes_file("game-stories")[1]
+
+
+def add_game_story(said: str, title: str, goal: str, size: str = "medium", change: str = "",
+                   leave_alone: str = "", tests=None) -> str:
+    """A game story: the user's words kept as they were said, then the task written out for Code AI (Task, Size, Goal,
+    Change, Leave alone, Done when, and a suggested Queue line), added to the game stories file for the user to read
+    over and queue."""
+    clean = lambda x: " ".join(str(x or "").split()).strip()
+    said, title, goal, change, leave_alone = map(clean, (said, title, goal, change, leave_alone))
+    if not (title and goal):
+        return "A game story needs at least a title and a goal: ask the user what should change."
+    size = clean(size).lower() if clean(size).lower() in SIZES else "medium"
+    known = settings.get().get("game_story_tests") or {}
+    if isinstance(tests, str):
+        tests = [t for t in tests.replace(" and ", ",").split(",")]
+    tests = [clean(t) for t in (tests or []) if clean(t)]
+    tests = [t for t in tests if not known or t in known]   # (only real test names: a made-up one is dropped)
+    done = "the game builds" + (f", and {', '.join(tests[:-1]) + ' and ' if len(tests) > 1 else ''}"
+                                f"{tests[-1]} pass{'es' if len(tests) == 1 else ''}" if tests else "")
+    if change and size == "small":
+        queue = "Gemma 4 26B, Medium, 5 min, build on"
+    elif size == "large" or (size == "medium" and not change):
+        queue = "Split (Qwen3.8 researches, Deep, plan 10 → Gemma 4 31B, 10 min), build on"
+    else:
+        queue = "Gemma 4 31B, Medium, 10 min, build on"
+    block = [f"## {time.strftime('%Y-%m-%d %H:%M')}: {title}", ""]
+    if said:
+        block += [f"*Said:* “{said}”", ""]
+    block += ["```", f"Task: {title}", f"Size: {size}", f"Goal: {goal}"]
+    if change:
+        block.append(f"Change: {change}")
+    if leave_alone:
+        block.append(f"Leave alone: {leave_alone}")
+    block += [f"Done when: {done}.", "```", f"Queue: {queue}", "", ""]
+    path = _stories_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = path.read_text(encoding="utf-8") if path.exists() else (
+        "# Game stories\n\nTasks said aloud to Talk, written for Code AI's Task queue, newest at the bottom. Read "
+        "each one over, then queue it (the part in the box is the task's prompt).\n\n")
+    text = text.rstrip("\n") + "\n\n" + "\n".join(block)
+    path.write_text(text.rstrip("\n") + "\n", encoding="utf-8")
+    count = text.count("\nTask: ")
+    return f"Added game story {count}: {title} ({size}; done when {done})."
+
+
+def read_game_stories(how_many: int = 3) -> str:
+    """The last few game stories' titles, and how many there are."""
+    path = _stories_path()
+    if not path.exists():
+        return "There are no game stories yet."
+    titles = [line[6:] for line in path.read_text(encoding="utf-8").splitlines() if line.startswith("Task: ")]
+    last = titles[-max(1, min(int(how_many or 3), 20)):]
+    return f"{len(titles)} game stories in all. The last {len(last)}: " + " | ".join(last)
+
+
 def read_notes(file: str = "", how_many: int = 5) -> str:
     """The last few notes in a notes file, and how many there are."""
     name, path = _notes_file(file)
@@ -398,8 +465,27 @@ DEFINITIONS = [
     _def("how_are_jobs", "How the queues are going: pictures, videos and Code AI questions waiting or being made."),
     _def("add_note", "Add a note to a notes file, for later. note: what the user said, in their words, tidied only a "
          "little. file: the name of the notes the user said (\"my game notes\" -> game, \"grocery list\" -> grocery, "
-         "\"ideas\" -> ideas); each name is its own file, made when first used. Leave file empty when they named none.",
+         "\"ideas\" -> ideas); each name is its own file, made when first used. Leave file empty when they named none. "
+         "Not for game stories (add_game_story).",
          {"note": {"type": "string"}, "file": {"type": "string"}}, ["note"]),
+    _def("add_game_story", "Add a game story: a task for Code AI (the local coding AI) to do in the user's game, "
+         "written out for it. Use it whenever the user says \"add a game story\", \"new game story\" or \"game "
+         "story:\" (not add_note). Write only what the user said, in plain words: never guess files, code or how to "
+         "do it (finding that is Code AI's job). said: the user's words for the story, as they said them. title: a "
+         "short title, under 8 words. goal: what should be different in the game afterwards, in one or two plain "
+         "sentences. size: small (a line of text or a number), medium (one feature), large (many files, or vague). "
+         "change: ONLY when the user said the exact old and new text or number: \"old\" → \"new\" (else leave it "
+         "empty). leave_alone: only if the user said something must not change. tests: the tests that check this "
+         "kind of change, picked from: " + "; ".join(f"{k} ({v})" for k, v in
+                                                     (settings.get().get("game_story_tests") or {}).items())
+         + " (none that fits: leave it empty). If what they said is too vague to tell what should change, ask them "
+         "first instead of adding it.",
+         {"said": {"type": "string"}, "title": {"type": "string"}, "goal": {"type": "string"},
+          "size": {"type": "string", "enum": list(SIZES)}, "change": {"type": "string"},
+          "leave_alone": {"type": "string"}, "tests": {"type": "array", "items": {"type": "string"}}},
+         ["said", "title", "goal", "size"]),
+    _def("read_game_stories", "Read back the last few game stories' titles, and how many there are.",
+         {"how_many": {"type": "integer"}}),
     _def("read_notes", "Read back the last few notes in one notes file (by its name, as for add_note), and how many.",
          {"file": {"type": "string"}, "how_many": {"type": "integer"}}),
     _def("list_notes", "Which notes files there are, and how many notes each has."),
@@ -441,6 +527,7 @@ DEFINITIONS = [
 _RUN = {"whats_running": whats_running, "start_tool": start_tool, "stop_tool": stop_tool,
         "make_picture": make_picture, "make_video": make_video, "how_are_jobs": how_are_jobs,
         "add_note": add_note, "read_notes": read_notes, "list_notes": list_notes,
+        "add_game_story": add_game_story, "read_game_stories": read_game_stories,
         "lights_status": lights_status, "set_lights": set_lights, "go_to": go_to, "move": move, "moves_list": moves_list,
         "polish_icon": polish_icon, "empty_trash": empty_trash}
 

@@ -2,8 +2,10 @@
 
 When Talk starts, it starts Code AI and has it load the model, then asks Code AI every minute to keep holding it
 (/code/api/model/warm). Anything else can still let it go when it needs the memory (another model, Code AI's
-Settings, Stop): it isn't loaded again until you talk, or until Code AI is free after a "busy". If a bigger model
-is in Code AI's memory or queue, it isn't replaced: the Talk page asks (state "bigger") and answer() takes the reply.
+Settings, Stop): then each renewal loads it again as soon as it fits beside what's loaded (fill), so she answers at
+once even while Code AI works on a task (the user, 2026-11-28); else when you talk, or when Code AI is free after a
+"busy". If a bigger model is in Code AI's memory or queue, it isn't replaced: the Talk page asks (state "bigger") and
+answer() takes the reply.
 
 state: starting / loading / ready / none (let go; loads when you talk) / busy (loads when Code AI is free) /
 bigger (asking) / kept (you kept the bigger one) / failed.
@@ -51,8 +53,9 @@ def _try() -> float:
     load = _want["load"]
     if load:
         actions._running("code", wait=180)  # only when loading: a Code AI you stopped stays stopped
+    fill = _status["state"] not in ("bigger", "kept")   # (not over a bigger model you chose to keep)
     data = actions._hub("POST", "/code/api/model/warm",
-                        {"model": model, "load": load, "force": _want["force"]}, timeout=60)
+                        {"model": model, "load": load, "force": _want["force"], "fill": fill}, timeout=60)
     state = data["state"]
     _status.update(model=data.get("model", model), bigger=data.get("bigger", ""), message="")
     if state == "busy":
