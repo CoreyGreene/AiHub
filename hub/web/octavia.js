@@ -5,9 +5,11 @@
 // opens with it (/talk/api/live: {state, level}).
 //
 // Told where to go (Talk's go_to, or the AI Assistant page's buttons: /hub/api/avatar/events), she walks there,
-// even mid-conversation: left, right or middle, where she stays a while; or the other monitor: she walks off the
-// edge of this screen, the Mac app moves her window to the other one (onto that side), and she walks in from its
-// edge and carries on there.
+// even mid-conversation: left, right or middle, where she stays a while; or the other monitor: as she sets off, the
+// Mac app opens this page on that screen too (?arrive=left|right: she waits off that edge); as she runs off this
+// screen's edge, that page shows her coming onto its own at the same time (mirror), and once she's off this one,
+// that page is hers (takeOver) and this one closes. If that page wasn't ready in time: her window moves there,
+// and she walks in from its edge.
 //
 // On her own, now and then, instead of a walk she does something (avatar/activities.js): sits on the floor, reads,
 // stretches, turns to look away; and on the screen with the Dock, polishes a Dock icon or looks in the Trash (the
@@ -20,6 +22,7 @@ const GROUND = 6;            // px from the bottom of the window to her feet
 const WALK_SPEED = 1.05;     // metres a second at her walking pace
 const RUN_SPEED = 3.2;       // ... and running: when she has far to go (more than RUN_FROM of her heights)
 const RUN_FROM = 3;
+const CORNER_GAP = 0.16;     // sitting in a corner: her middle this far (of her height) from the screen's edge
 const ATTENTION = new Set(["listening", "thinking", "speaking"]);
 const NEXT_WALK = { still: null, calm: [25, 70], lively: [5, 15] };  // seconds until she walks again
 const STAY = 15 * 60 * 1000;  // sent to the left, right or middle: she stays there this long before wandering again
@@ -37,6 +40,8 @@ let movesOff = new Set();  // moves turned off (her folder's moves.json): never 
 let moves = new Map();  // things she does on her own (avatar/moves.js), by name: how long, how likely, where
 const sparkles = [];  // after she polishes an icon
 const margin = () => me.scale * 0.6;
+const arriving = new URLSearchParams(location.search).get("arrive");  // this page waits for her to cross to it
+const app = () => window.webkit?.messageHandlers?.octavia;
 let width = innerWidth, height = innerHeight;
 
 // ---- the scene: an orthographic camera in screen pixels, x from the left, y up from the bottom ----
@@ -104,8 +109,14 @@ async function load() {
   const saved = Number(localStorage.getItem("octavia-x"));
   me.x = saved > 0 ? saved : width * 0.82;
   me.nextWalk = soon();
+  if (arriving) {  // off the edge she'll come in at, till her other page says where she is
+    me.command = "arriving";
+    me.x = arriving === "left" ? -margin() * 3 : width + margin() * 3;
+    me.facing = arriving === "left" ? Math.PI / 2 : -Math.PI / 2;
+  }
   resize();
   requestAnimationFrame(tick);
+  if (arriving) app()?.postMessage({ ready: true });
 }
 
 function soon() {
@@ -135,7 +146,7 @@ function pickSomething(now) {
   const options = [["walk", 4]];
   for (const move of moves.values()) {
     if (movesOff.has(move.name)) continue;
-    if (move.needs && !(dock.here && dock.icons.length)) continue;  // the Dock is on the other monitor
+    if (atDock(move) && !(dock.here && dock.icons.length)) continue;  // the Dock is on the other monitor
     if (move.needs === "trash" && !(dock.trash > 0)) continue;       // nothing in it to complain about
     options.push([move.name, move.chance]);  // against a plain walk (4)
   }
@@ -148,8 +159,20 @@ function pickSomething(now) {
     me.target = Math.min(width - margin(), Math.max(margin(), x));
     return;
   }
-  if (moves.get(name).needs) return toTheDock(name);
+  if (moves.get(name).needs === "corner") return toTheCorner(name);
+  if (atDock(moves.get(name))) return toTheDock(name);
   start(name, now);
+}
+
+const atDock = (move) => move.needs === "dock" || move.needs === "trash";
+
+// walk to a corner of the screen (the nearer one, mostly), to sit with her back to its edge, facing in
+function toTheCorner(name) {
+  const left = Math.random() < (me.x < width / 2 ? 0.8 : 0.2);
+  const gap = me.heightPx * CORNER_GAP;  // from the edge to where she stands, so her back meets it as she sits
+  me.pending = { name, icon: null, faceDir: left ? 1 : -1 };
+  me.target = left ? gap : width - gap;
+  me.command = "to_activity";
 }
 
 // walk to beside a Dock icon (the Trash, or any other), on the side with room; there, face it and start
@@ -195,7 +218,7 @@ function finish(now, { fast = false } = {}) {
 
 // a few twinkling stars on the icon she polished
 let star = null;
-function sparkle(icon) {
+function sparkle(icon, count = 4) {
   if (!star) {
     const c = document.createElement("canvas");
     c.width = c.height = 64;
@@ -211,7 +234,7 @@ function sparkle(icon) {
     g.fill();
     star = new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false });
   }
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < count; i++) {
     const s = new THREE.Sprite(star.clone());
     s.position.set(icon.x + (Math.random() - 0.5) * icon.w * 0.8, (icon.y || 34) + (Math.random() - 0.5) * icon.w * 0.6, 400);
     s.userData = { born: performance.now() + i * 180, size: 14 + Math.random() * 10 };
@@ -237,14 +260,16 @@ function twinkle(now) {
 
 // ---- told where to go ----
 function go(place) {
-  if (!her) return;
+  if (!her || me.command === "arriving" || me.command === "crossing") return;
   if (me.command === "to_activity") { me.command = null; me.pending = null; reportPlayed(false); }  // was on her way to do one
+  stayHere();
   const now = performance.now();
   if (place === "other_monitor") {
     if (!screens.other) return;  // only one screen
     me.command = "leave";
     me.leaving = screens.other;
     me.target = screens.other === "left" ? -margin() * 1.5 : width + margin() * 1.5;  // right off the edge
+    if (app()) { app().postMessage({ prepare: me.leaving }); me.partner = "opening"; }  // her page on the other screen
     return;
   }
   me.command = place;
@@ -263,11 +288,12 @@ function arrived(now) {
     return;
   }
   if (command === "leave") {
-    const app = window.webkit?.messageHandlers?.octavia;
-    if (app) {
-      me.command = "crossing";  // the app moves her window, then calls enter()
+    if (app()) {
+      // the app hands her over to her page on the other screen (if it's ready), else moves her window and calls enter()
+      me.command = "crossing";
       me.crossedAt = now;
-      app.postMessage({ move: me.leaving });
+      app().postMessage({ move: me.leaving, handoff: me.partner === true });
+      me.partner = null;
     } else window.octavia.enter(me.leaving);  // not in the app (a browser): come back in where she left
     return;
   }
@@ -277,6 +303,12 @@ function arrived(now) {
 // ---- told to do a move (Talk's move tool): learned first if it's new, then done now, facing you, even while she's
 // talking (a move you asked for isn't stopped by your talking to her) ----
 // a move asked for has ended: tell the hub (Talk waits for it before saying it's done)
+// she was on her way to the other monitor, and is sent elsewhere: her page waiting there isn't wanted
+function stayHere() {
+  if (me.partner) app()?.postMessage({ stay: true });
+  me.partner = null;
+}
+
 function reportPlayed(done) {
   const id = me.playId;
   me.playId = "";
@@ -285,7 +317,8 @@ function reportPlayed(done) {
 }
 
 function doMove(name, move, target = "", playId = "") {
-  if (!her) return;
+  if (!her || me.command === "arriving" || me.command === "crossing") return;
+  if (me.command === "leave") { me.command = null; stayHere(); }
   if (her.doing || me.command === "to_activity") finish(performance.now(), { fast: true });  // ends one asked before
   me.playId = playId;
   if (move && !her.activities.add(move)) { console.warn("A move that couldn't be read:", move); return reportPlayed(false); }
@@ -296,7 +329,8 @@ function doMove(name, move, target = "", playId = "") {
   if (me.command === "to_activity") { me.command = null; me.pending = null; }
   me.target = null;
   me.asked = true;
-  if (moves.get(name).needs) {  // a Dock one: walk over to the icon first (only if the Dock is on her screen)
+  if (moves.get(name).needs === "corner") return toTheCorner(name);
+  if (atDock(moves.get(name))) {  // a Dock one: walk over to the icon first (only if the Dock is on her screen)
     if (!(dock.here && dock.icons.length)) { console.warn("The Dock isn't on her screen"); return reportPlayed(false); }
     return toTheDock(name, target);
   }
@@ -307,6 +341,7 @@ function listenForCommands() {
   const events = new EventSource("/hub/api/avatar/events");
   events.onmessage = (e) => {
     const said = JSON.parse(e.data);
+    if (arriving && me.command === "arriving") return;  // not hers yet: her page on the other screen answers
     if (said.go) go(said.go);
     if (said.play) doMove(said.play, said.move, said.target || "", said.id || "");
     if (said.off) {  // turned off: she stops it if she's doing it on her own
@@ -345,9 +380,15 @@ function frame(now) {
     finish(now, { fast: true });
   }
   if (her.doing && now > me.doingUntil) finish(now);
+  // buffing an icon: a glint now and then where she has been rubbing
+  if (her.doing === "shine" && me.icon && now - me.doingSince > 1500 && now > (me.glintAt || 0)) {
+    me.glintAt = now + 1600 + Math.random() * 1200;
+    sparkle(me.icon, 1);
+  }
   if (her.doing && me.faceYouAt != null && now - me.doingSince > me.faceYouAt * 1000) me.faceDir = 0;  // turn to you: "why?!"
   // emptying the Trash: once she's rummaged, the Mac app empties it (Finder), and it sparkles
-  if (her.doing === "empty_trash" && !me.emptied && now - me.doingSince > 3400) {
+  const emptyAt = her.doing && moves.get(her.doing)?.emptiesTrashAt;
+  if (emptyAt != null && !me.emptied && now - me.doingSince > emptyAt * 1000) {
     me.emptied = true;
     const app = window.webkit?.messageHandlers?.octavia;
     if (app) app.postMessage({ emptyTrash: true });
@@ -382,7 +423,21 @@ function frame(now) {
   // turn: towards where she's going, else towards what she's doing (an icon, away from you), else to you
   const want = me.target !== null ? Math.sign(me.target - me.x) * Math.PI / 2
     : me.faceDir ? me.faceDir * Math.PI / 2 : me.faceAway ? Math.PI : 0;
-  me.facing += (want - me.facing) * Math.min(1, dt * (attention ? 12 : 6));  // to you: at once
+  if (me.command !== "arriving") me.facing += (want - me.facing) * Math.min(1, dt * (attention ? 12 : 6));  // to you: at once
+
+  // on her way off this screen, to her page on the other one: where she is, past this edge, as she nears it
+  if (me.command === "leave" && me.partner === true) {
+    const past = me.leaving === "right" ? me.x - width : -me.x;  // how far beyond the edge (negative: not there yet)
+    if (past > -margin() * 2) app()?.postMessage({ mirror: { past, facing: me.facing, walking, run: !!me.run } });
+  }
+  // waiting for her on this screen: she's where her other page says, coming in from the edge
+  if (me.command === "arriving" && me.mirror) {
+    const m = me.mirror;
+    me.x = arriving === "left" ? m.past : width - m.past;
+    me.facing = m.facing;
+    me.run = m.run;
+    walking = m.walking;
+  }
 
   const speaking = talk.state === "speaking";
   her.update(dt, now / 1000, { walk: walking ? 1 : 0, run: me.run, speaking, voice: talk.level, attention,
@@ -440,13 +495,38 @@ window.octavia = {
     const now = performance.now();
     if (her.doing) finish(now, { fast: true });
     if (!moves.has(name)) return "no such move";
-    if (moves.get(name).needs) {
+    if (moves.get(name).needs === "corner") {
+      toTheCorner(name);
+      return "walking to a corner";
+    }
+    if (atDock(moves.get(name))) {
       if (!(dock.here && dock.icons.length)) return "no Dock here";
       toTheDock(name);
       return `walking to ${me.pending.icon.name}`;
     }
     start(name, now);
     return name;
+  },
+  // the Mac app: her page on the other screen is ready, and where she is as she crosses to it
+  partnerReady() {
+    if (me.partner === "opening" && me.command === "leave") me.partner = true;
+  },
+  mirror(m) {
+    if (me.command !== "arriving") return;
+    if (!me.mirror && her) her.walkWeight = 1;  // in her stride already as she shows
+    me.mirror = m;
+  },
+  // she's off her old screen and on this one: this page is hers; she goes on in, at the pace she came
+  takeOver() {
+    if (me.command !== "arriving") return;
+    const from = arriving;
+    if (!me.mirror) me.x = from === "left" ? -margin() * 1.5 : width + margin() * 1.5;
+    me.mirror = null;
+    me.target = from === "left" ? width * 0.25 : width * 0.75;
+    me.runTo = me.target;  // keeps running if she was (decided per trip: this is the same one)
+    me.facing = from === "left" ? Math.PI / 2 : -Math.PI / 2;
+    me.command = "enter";
+    if (her) her.walkWeight = 1;
   },
   // the Mac app moved her window to the other screen: she walks in from that side
   enter(side) {

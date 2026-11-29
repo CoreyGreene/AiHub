@@ -9,8 +9,12 @@
 //   sway     small endless motions on top: [{bone, bend, turn, tilt (degrees each way), speed (times a second),
 //            phase (0..1), from, to (seconds: only between these)}]
 //   prop     "book": a book in her hands
+//   held     things in a hand for a while: [{thing: "can" | "cloth", hand: "Right" | "Left", from, to (seconds),
+//            drop: true (let go at `to`, it falls to the floor; else it goes), throw: [x, y, z] (m/s, her terms)}]
 //   seconds  [least, most]: how long she does it on the desktop        chance   how often, against a walk (4)
-//   needs    "dock": beside a Dock icon; "trash": beside the Trash, when it has something in it
+//   needs    "dock": beside a Dock icon; "trash": beside the Trash, when it has something in it; "corner": in a
+//            corner of the screen, her back to its edge
+//   emptiesTrashAt  seconds in: on the desktop, the Trash is emptied then
 //   face     "away": her back to you       faceYouAt   seconds in, she turns to you
 //
 // A pose says where her body parts point, in her own terms: x = her left, y = up, z = the way she faces.
@@ -29,11 +33,28 @@ export const STAND = {
 };
 
 const SIT_LEGS = { UpLegs: [0.16, 0.42, 1], Legs: [0.03, -0.6, 1] };
-const SQUAT = { UpLegs: [0.22, -0.12, 1], Legs: [-0.03, -1, -0.6], Feet: "flat" };
 const BENT_OVER = { UpLegs: [0.07, -1, 0.3], Legs: [0, -1, -0.3], Feet: "flat", Hips: [38, 0, 0], Spine: [16, 0, 0],
                     Spine1: [12, 0, 0], Head: [8, 0, 0], Arms: [0.14, -1, 0.42], ForeArms: [-0.03, -1, 0.22],
                     fingers: 0.45 };
-const DUST = { Arms: [0.12, -0.85, 0.5], ForeArms: [-0.55, 0.05, 0.85], fingers: 0.05, Head: [8, 0, 0] };
+// waxing: bent over the icon, the right hand flat on its top with a cloth, the left on her knee
+const BUFF = { UpLegs: [0.2, -0.35, 0.92], Legs: [0, -1, -0.3], Feet: "flat", Hips: [54, 0, 0], Spine: [22, 0, 0],
+               Spine1: [14, 0, 0], Neck: [-14, 0, 0], Head: [-14, 0, 0],
+               RightArm: [-0.05, -1, 0.2], RightForeArm: [-0.03, -0.9, 0.45], RightHand: [-0.05, -0.08, 1], RightFingers: 0.08,
+               LeftArm: [0.15, -0.9, -0.3], LeftForeArm: [0, -0.9, 0.3], LeftFingers: 0.5 };
+// a can just pulled out of the Trash, held up in front of her face; held out to drop; drawn back to toss
+const LOOK_AT = { RightArm: [-0.3, -0.8, 0.5], RightForeArm: [0.15, 0.5, 0.85], RightFingers: 0.55,
+                  LeftArm: [0.6, -0.8, 0.1], LeftForeArm: [-0.6, 0.1, 0.4], LeftFingers: 0.4,
+                  Spine2: [-2, -6, 0], Head: [14, -16, -10] };
+// held out behind her, away from herself (on the desktop she's side-on: out to her side would be hidden behind her)
+const HOLD_OUT = { RightArm: [-0.35, -0.6, -0.7], RightForeArm: [-0.25, -0.45, -0.85], RightFingers: 0.05,
+                   LeftArm: [0.6, -0.8, 0.1], LeftForeArm: [-0.6, 0.1, 0.4], LeftFingers: 0.4,
+                   Spine2: [0, 6, 0], Head: [4, 24, 4] };
+const WIND_UP = { RightArm: [-0.35, 0.55, 0.75], RightForeArm: [-0.1, 0.85, -0.5], RightFingers: 0.55,
+                  Spine1: [0, -6, 0], Spine2: [-6, -8, 0], Head: [0, 0, 0] };
+const TOSS = { RightArm: [-0.3, 0.75, -0.55], RightForeArm: [-0.2, 0.5, -0.85], RightFingers: 0.05,
+               Spine1: [0, 6, 0], Spine2: [-10, 6, 0], Head: [-6, 0, 0] };
+const HOLDING = { RightFingers: 0.55 };
+const DUST ={ Arms: [0.12, -0.85, 0.5], ForeArms: [-0.55, 0.05, 0.85], fingers: 0.05, Head: [8, 0, 0] };
 const WHY = { Arms: [0.8, 0.12, 0.32], ForeArms: [0.55, 0.8, 0.3], fingers: 0.05, Spine2: [-5, 0, 0], Head: [-4, 0, 9] };
 
 export const MOVES = [
@@ -69,28 +90,48 @@ export const MOVES = [
     sway: [{ bone: "Head", turn: 36, speed: 0.07 }, { bone: "Head", bend: 6, speed: 0.11, phase: 0.3 },
            { bone: "Spine", tilt: 2, speed: 0.08 }] },
 
-  { name: "shine", title: "Polish an icon", needs: "dock", seconds: [7, 10], chance: 1.5,
-    about: "Crouches and rubs in little circles. On the desktop: beside a Dock icon.",
-    keys: [{ t: 0, pose: { ...SQUAT, Hips: [20, 0, 0], Spine: [8, 0, 0], Head: [6, 0, 0],
-                           RightArm: [-0.1, -0.9, 0.6], RightForeArm: [0.02, -0.8, 0.7], RightFingers: 0.15,
-                           LeftArm: [0.25, -1, 0.05], LeftForeArm: [-0.05, -0.15, 1], LeftFingers: 0.35 } }],
-    sway: [{ bone: "RightForeArm", bend: 9, speed: 1.5 }, { bone: "RightForeArm", turn: 9, speed: 1.5, phase: 0.25 },
-           { bone: "RightArm", bend: 4, speed: 1.5, phase: 0.1 }, { bone: "Head", tilt: 5, speed: 0.3 }] },
+  { name: "sit_corner", title: "Sit in the corner", needs: "corner", seconds: [30, 60], chance: 1,
+    about: "Walks to a corner of the screen and sits with her back to its edge, knees up, arms round them.",
+    keys: [{ t: 0, pose: { UpLegs: [0.12, 0.9, 0.42], Legs: [0, -0.95, -0.32], Feet: "flat", Hips: [-28, 0, 0],
+                           Spine: [12, 0, 0], Spine1: [10, 0, 0], Spine2: [6, 0, 0], Head: [4, 0, 0],
+                           Arms: [0.12, -0.45, 0.85], ForeArms: [-0.75, 0.05, 0.6], fingers: 0.45 } }],
+    sway: [{ bone: "Head", turn: 24, speed: 0.05 }, { bone: "Head", bend: 5, speed: 0.08, phase: 0.3 },
+           { bone: "Spine2", bend: 1.2, speed: 0.22 }] },
 
-  { name: "empty_trash", title: "Empty the Trash", needs: "trash", chance: 0, seconds: [6.2, 6.2],
-    about: "Rummages in the Trash, empties it, and dusts off her hands. Only when you ask (on the desktop it really "
-      + "empties it, at 3.4 seconds).",
-    keys: [{ t: 0, pose: BENT_OVER }, { t: 3.2, pose: BENT_OVER }, { t: 3.9, pose: {} }, { t: 4.3, pose: DUST },
-           { t: 5.5, pose: DUST }, { t: 6.1, pose: {} }],
-    sway: [{ bone: "LeftForeArm", bend: 16, speed: 0.8, to: 3.2 }, { bone: "RightForeArm", bend: 16, speed: 0.7, phase: 0.4, to: 3.2 },
-           { bone: "Head", turn: 16, speed: 0.27, to: 3.2 },
-           { bone: "LeftForeArm", turn: 12, speed: 3, from: 4.3, to: 5.5 }, { bone: "RightForeArm", turn: 12, speed: 3, phase: 0.5, from: 4.3, to: 5.5 }] },
+  { name: "shine", title: "Polish an icon", needs: "dock", seconds: [8, 11], chance: 1.5,
+    about: "Bends over a Dock icon and buffs its top in wide circles with a cloth, like waxing a car; it sparkles.",
+    held: [{ thing: "cloth", hand: "Right", from: 0.3 }],
+    keys: [{ t: 0, pose: BUFF }],
+    // circles: the arm swings forward and back (and side to side) from the shoulder while the elbow does the
+    // opposite, so her hand stays down on the icon
+    sway: [{ bone: "RightArm", bend: 18, speed: 0.85 }, { bone: "RightArm", turn: 14, speed: 0.85, phase: 0.25 },
+           { bone: "RightForeArm", bend: 16, speed: 0.85, phase: 0.5 },
+           { bone: "Spine1", turn: 4, speed: 0.85, phase: 0.3 }, { bone: "Hips", tilt: 2, speed: 0.85, phase: 0.3 },
+           { bone: "Head", tilt: 5, speed: 0.3 }] },
 
-  { name: "trash", title: "Look in the Trash", needs: "trash", faceYouAt: 3.5, seconds: [7, 7], chance: 1,
-    about: "Rummages, turns to you, arms up: \"empty it!\" Plays again every 8 s.",
-    keys: [{ t: 0, pose: BENT_OVER }, { t: 3.3, pose: BENT_OVER }, { t: 3.9, pose: {} }, { t: 4.4, pose: WHY },
-           { t: 6.3, pose: WHY }, { t: 7, pose: {} }],
-    sway: [{ bone: "LeftForeArm", bend: 16, speed: 0.8, to: 3.3 }, { bone: "RightForeArm", bend: 16, speed: 0.7, phase: 0.4, to: 3.3 },
-           { bone: "Head", turn: 16, speed: 0.27, to: 3.3 },
-           { bone: "LeftForeArm", bend: 6, speed: 1, from: 4.4, to: 6.3 }, { bone: "RightForeArm", bend: 6, speed: 1, from: 4.4, to: 6.3 }] },
+  { name: "empty_trash", title: "Empty the Trash", needs: "trash", chance: 0, seconds: [8.4, 8.4], emptiesTrashAt: 5,
+    about: "Rummages in the Trash, pulls out a can and drops it, empties the Trash and dusts off her hands. Only when "
+      + "you ask (on the desktop it really empties it, at 5 seconds).",
+    held: [{ thing: "can", hand: "Right", from: 1.4, to: 3.15, drop: true }],
+    keys: [{ t: 0, pose: BENT_OVER }, { t: 1.4, pose: { ...BENT_OVER, ...HOLDING } }, { t: 2.1, pose: LOOK_AT },
+           { t: 2.8, pose: LOOK_AT }, { t: 3.1, pose: HOLD_OUT }, { t: 3.5, pose: HOLD_OUT }, { t: 4, pose: BENT_OVER },
+           { t: 5.3, pose: BENT_OVER }, { t: 5.9, pose: {} }, { t: 6.3, pose: DUST }, { t: 7.5, pose: DUST }, { t: 8.2, pose: {} }],
+    sway: [{ bone: "LeftForeArm", bend: 16, speed: 0.8, to: 1.4 }, { bone: "RightForeArm", bend: 16, speed: 0.7, phase: 0.4, to: 1.4 },
+           { bone: "Head", turn: 16, speed: 0.27, to: 1.4 }, { bone: "Head", tilt: 8, speed: 0.6, from: 2.1, to: 2.8 },
+           { bone: "LeftForeArm", bend: 16, speed: 0.8, from: 4, to: 5.3 }, { bone: "RightForeArm", bend: 16, speed: 0.7, phase: 0.4, from: 4, to: 5.3 },
+           { bone: "LeftForeArm", turn: 12, speed: 3, from: 6.3, to: 7.5 }, { bone: "RightForeArm", turn: 12, speed: 3, phase: 0.5, from: 6.3, to: 7.5 }] },
+
+  { name: "trash", title: "Look in the Trash", needs: "trash", faceYouAt: 7.1, seconds: [10.4, 10.4], chance: 1,
+    about: "Rummages, pulls out a soda can, looks at it and drops it; another she tosses over her shoulder; then she "
+      + "turns to you, arms up: \"empty it!\"",
+    held: [{ thing: "can", hand: "Right", from: 1.6, to: 3.6, drop: true },
+           { thing: "can", hand: "Right", from: 5.6, to: 6.45, drop: true, throw: [0, 2.2, -0.45] }],
+    keys: [{ t: 0, pose: BENT_OVER }, { t: 1.6, pose: { ...BENT_OVER, ...HOLDING } }, { t: 2.4, pose: LOOK_AT },
+           { t: 3.2, pose: LOOK_AT }, { t: 3.6, pose: HOLD_OUT }, { t: 4.1, pose: HOLD_OUT }, { t: 4.7, pose: BENT_OVER },
+           { t: 5.6, pose: { ...BENT_OVER, ...HOLDING } }, { t: 6.15, pose: WIND_UP }, { t: 6.5, pose: TOSS },
+           { t: 7, pose: {} }, { t: 7.6, pose: WHY }, { t: 9.6, pose: WHY }, { t: 10.3, pose: {} }],
+    sway: [{ bone: "LeftForeArm", bend: 16, speed: 0.8, to: 1.6 }, { bone: "RightForeArm", bend: 16, speed: 0.7, phase: 0.4, to: 1.6 },
+           { bone: "Head", turn: 16, speed: 0.27, to: 1.6 }, { bone: "Head", tilt: 8, speed: 0.6, from: 2.4, to: 3.2 },
+           { bone: "LeftForeArm", bend: 16, speed: 0.8, from: 4.7, to: 5.6 }, { bone: "RightForeArm", bend: 16, speed: 0.7, phase: 0.4, from: 4.7, to: 5.6 },
+           { bone: "LeftForeArm", bend: 6, speed: 1, from: 7.6, to: 9.6 }, { bone: "RightForeArm", bend: 6, speed: 1, from: 7.6, to: 9.6 }] },
 ];

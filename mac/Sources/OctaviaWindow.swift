@@ -2,8 +2,11 @@
 // another), in front of other windows and the Dock, showing the hub's octavia.html (her 3D model, walking about,
 // reacting to Talk). Clicks pass through it everywhere. It isn't shown over apps in full screen.
 //
-// Her page tells the window {move: "left" | "right"} when she has walked off that edge on her way to the other
-// monitor: the window moves to the screen on that side, and her page is told to walk in from the matching edge.
+// Going to the other monitor: as she sets off, her page says {prepare: side}, and a second window (her page again,
+// told to wait off its edge: ?arrive=) opens on the screen on that side. Once it's ready, her page tells it where she
+// is as she nears the edge ({mirror}), so she runs off one screen and onto the other at once, both halves showing.
+// When she's gone from the first ({move: side, handoff}), the second one carries on as hers and the first closes.
+// If it wasn't ready, the old way: her window moves to that screen and she walks in from its edge.
 
 import AppKit
 import ApplicationServices
@@ -15,8 +18,10 @@ final class OctaviaWindow: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         var title: String { rawValue.capitalized }
     }
 
-    private let window: NSWindow
-    private let web: WKWebView
+    private var window: NSWindow
+    private var web: WKWebView
+    /// the one opened on the next screen as she heads there, till she's on it (then it's hers: window and web)
+    private var incoming: (window: NSWindow, web: WKWebView, screen: NSScreen, ready: Bool)?
     private let page: URL
     private var loaded = false
 
@@ -42,25 +47,9 @@ final class OctaviaWindow: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     init(hub: URL) {
         page = hub.appendingPathComponent("hub/octavia.html")
         avatar = hub.appendingPathComponent("hub/api/avatar")
-        let config = WKWebViewConfiguration()
-        config.mediaTypesRequiringUserActionForPlayback = []
-        let messages = WKUserContentController()
-        config.userContentController = messages
-        web = WKWebView(frame: .zero, configuration: config)
-        web.setValue(false, forKey: "drawsBackground")  // see-through: only she shows
-        web.underPageBackgroundColor = .clear
-        window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
-        window.isOpaque = false
-        window.backgroundColor = .clear
-        window.hasShadow = false
-        window.ignoresMouseEvents = true
-        window.isReleasedWhenClosed = false
-        // just above the Dock, so she walks in front of it; on every desktop, but not over full-screen apps
-        window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.dockWindow)) + 1)
-        window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
-        window.contentView = web
+        (window, web) = Self.stage()
         super.init()
-        messages.add(self, name: "octavia")
+        web.configuration.userContentController.add(self, name: "octavia")
         web.navigationDelegate = self
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in
@@ -74,6 +63,27 @@ final class OctaviaWindow: NSObject, WKNavigationDelegate, WKScriptMessageHandle
             UserDefaults.standard.set(true, forKey: "OctaviaAskedAccessibility")
             _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary)
         }
+    }
+
+    /// A see-through window showing her page, along the bottom of a screen.
+    private static func stage() -> (NSWindow, WKWebView) {
+        let config = WKWebViewConfiguration()
+        config.mediaTypesRequiringUserActionForPlayback = []
+        config.userContentController = WKUserContentController()
+        let web = WKWebView(frame: .zero, configuration: config)
+        web.setValue(false, forKey: "drawsBackground")  // see-through: only she shows
+        web.underPageBackgroundColor = .clear
+        let window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = false
+        window.ignoresMouseEvents = true
+        window.isReleasedWhenClosed = false
+        // just above the Dock, so she walks in front of it; on every desktop, but not over full-screen apps
+        window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.dockWindow)) + 1)
+        window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+        window.contentView = web
+        return (window, web)
     }
 
     // ---- the Dock, for polishing its icons and looking in its Trash ----
@@ -181,10 +191,34 @@ final class OctaviaWindow: NSObject, WKNavigationDelegate, WKScriptMessageHandle
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { tellScreens() }
 
-    // her page: {hello} when it starts (its live feeds can keep it from ever "finishing" loading), {move: side}
-    // when she has walked off that edge on her way to the other monitor, or {emptyTrash} when she empties it
+    // her page: {hello} when it starts (its live feeds can keep it from ever "finishing" loading), {prepare: side}
+    // as she sets off for the other monitor, {mirror: {...}} as she nears its edge, {move: side} when she has walked
+    // off that edge, {stay} if she was sent somewhere else on the way, or {emptyTrash} when she empties it. The
+    // waiting page (incoming) says {ready} once she's loaded in it.
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let body = message.body as? [String: Any] else { return }
+        if let incoming, message.webView === incoming.web {
+            if body["ready"] != nil {
+                self.incoming?.ready = true
+                web.evaluateJavaScript("octavia.partnerReady()")
+            }
+            return
+        }
+        guard message.webView === web else { return }  // a page closed a moment ago
+        if let mirror = body["mirror"] {
+            guard let incoming, incoming.ready, let data = try? JSONSerialization.data(withJSONObject: mirror),
+                  let json = String(data: data, encoding: .utf8) else { return }
+            incoming.web.evaluateJavaScript("octavia.mirror(\(json))")
+            return
+        }
+        if let side = body["prepare"] as? String {
+            prepare(side)
+            return
+        }
+        if body["stay"] != nil {
+            dropIncoming()
+            return
+        }
         if body["hello"] != nil {
             tellScreens()
             tellDock()
@@ -195,6 +229,11 @@ final class OctaviaWindow: NSObject, WKNavigationDelegate, WKScriptMessageHandle
             return
         }
         guard let side = body["move"] as? String, let next = neighbour(side) else { return }
+        if let incoming, incoming.ready, Self.id(incoming.screen) == Self.id(next) {
+            handOver()
+            return
+        }
+        dropIncoming()
         UserDefaults.standard.set(Self.id(next), forKey: "OctaviaScreen")
         place()
         let from = side == "right" ? "left" : "right"  // going right, she comes in at the new screen's left edge
@@ -205,9 +244,56 @@ final class OctaviaWindow: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         }
     }
 
+    // ---- crossing to the other monitor ----
+
+    /// She's setting off for the screen on that side: open her page there, waiting off its near edge.
+    private func prepare(_ side: String) {
+        dropIncoming()
+        guard let next = neighbour(side), window.isVisible else { return }
+        let from = side == "right" ? "left" : "right"
+        let (window, web) = Self.stage()
+        web.configuration.userContentController.add(self, name: "octavia")
+        Self.place(window, on: next)
+        var url = URLComponents(url: page, resolvingAgainstBaseURL: false)!
+        url.queryItems = [URLQueryItem(name: "arrive", value: from)]
+        web.load(URLRequest(url: url.url!))
+        window.orderFrontRegardless()
+        incoming = (window, web, next, false)
+    }
+
+    /// She's off her screen and on the next: the waiting page is hers now; the old one closes.
+    private func handOver() {
+        guard let incoming else { return }
+        let (oldWindow, oldWeb) = (window, web)
+        oldWeb.navigationDelegate = nil
+        oldWeb.configuration.userContentController.removeScriptMessageHandler(forName: "octavia")
+        (window, web) = (incoming.window, incoming.web)
+        web.navigationDelegate = self
+        self.incoming = nil
+        UserDefaults.standard.set(Self.id(incoming.screen), forKey: "OctaviaScreen")
+        web.evaluateJavaScript("octavia.takeOver()")
+        tellScreens()
+        tellDock()
+        oldWindow.orderOut(nil)
+        oldWeb.load(URLRequest(url: URL(string: "about:blank")!))
+    }
+
+    /// The waiting page isn't wanted (she went elsewhere, or she's hidden): close it.
+    private func dropIncoming() {
+        guard let incoming else { return }
+        self.incoming = nil
+        incoming.web.configuration.userContentController.removeScriptMessageHandler(forName: "octavia")
+        incoming.window.orderOut(nil)
+        incoming.web.load(URLRequest(url: URL(string: "about:blank")!))
+    }
+
     /// The bottom strip of her screen, tall enough for her and a little more.
     private func place() {
         guard let screen else { return }
+        Self.place(window, on: screen)
+    }
+
+    private static func place(_ window: NSWindow, on screen: NSScreen) {
         let height: CGFloat = 320
         window.setFrame(NSRect(x: screen.frame.minX, y: screen.frame.minY, width: screen.frame.width, height: height),
                         display: true)
@@ -244,6 +330,7 @@ final class OctaviaWindow: NSObject, WKNavigationDelegate, WKScriptMessageHandle
 
     /// Hide her (and stop drawing her): when she isn't wanted, or the hub stops.
     func hide() {
+        dropIncoming()
         window.orderOut(nil)
         web.load(URLRequest(url: URL(string: "about:blank")!))
         loaded = false

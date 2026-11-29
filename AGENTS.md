@@ -80,8 +80,10 @@ Ctrl+C stops the hub and every tool that's running.
   in code or from her model, in one list): get it right big there, and the desktop shows the same.
 - **Things she does on her own** (`hub/web/avatar/moves.js`: each move is plain data, keys of poses that say where
   her limbs point; `activities.js` plays them, standing included, and puts her feet or seat on the floor): sit, read
-  (a book appears in her hands), stretch, look away; on the Dock's screen, polish a Dock icon (sparkles) and look in
-  the Trash (only when it has something in it: then she turns to you, arms up). Her desktop page picks one now and
+  (a book appears in her hands), stretch, look away, sit in a corner of the screen (`needs: "corner"`); on the Dock's
+  screen, buff a Dock icon's top with a cloth (sparkles) and rummage in the Trash, pulling out soda cans and dropping
+  or tossing them (only when it has something in it: then she turns to you, arms up). Things in her hands are a
+  move's `held` (a can or a cloth, from/to, dropped or thrown): dropped ones fall, bounce, lie a while and fade. Her desktop page picks one now and
   then instead of a walk; talking to her stops it at once. The Mac app says where the Dock's icons are
   (Accessibility; an estimate without it) and how full the Trash is (asking Finder). A move written the same way
   as a JSON file in her models folder's `moves` folder is added to the list (`/hub/api/avatar` sends them).
@@ -93,9 +95,12 @@ Ctrl+C stops the hub and every tool that's running.
   `original/refine`): one welded, smoother mesh, clean pictures, the original skeleton and animations.
 - **Sending her places:** Talk's `go_to` action (or the AI Assistant page's Send her buttons) calls
   `POST /hub/api/avatar/go` {left, right, middle, other_monitor}; the hub passes it straight to her window
-  (`/hub/api/avatar/events`). For the other monitor she runs off the edge, the Mac app moves her window to the screen
-  on that side (remembered) and she comes in from its edge. Her page and the app talk through a `octavia` message
-  handler: the page says hello (the app answers with the screens) and asks to move.
+  (`/hub/api/avatar/events`). For the other monitor: as she sets off, the Mac app opens her page on that screen too
+  (`octavia.html?arrive=left|right`, waiting off its edge); as she crosses, her page tells it where she is
+  (`mirror`), so she leaves one screen and comes onto the other at once; once she's off, that page is hers
+  (`takeOver`, its screen remembered) and the old one closes. If it wasn't ready in time, her window moves there and
+  she walks in from its edge. Her page and the app talk through a `octavia` message handler: the page says hello
+  (the app answers with the screens), prepare, mirror and move.
 - **Octavia on the desktop:** the Mac app's see-through window shows `hub/web/octavia.html` (three.js, vendored in
   `hub/web/vendor/three`): her GLB (`avatar` in `hub/settings.json`, Mixamo bone names; `hub/avatar.py` serves a
   lighter copy) walking about, and reacting to Talk's `/talk/api/live` (state and her voice's loudness).

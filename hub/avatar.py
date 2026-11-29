@@ -79,7 +79,8 @@ def choices() -> list[str]:
 
 # ---- moves: her built-in ones (as in hub/web/avatar/moves.js), and ones added (JSON files in her folder's "moves") ----
 BUILT_IN_MOVES = {"sit": "Sit on the floor", "read": "Read a book", "stretch": "Stretch", "look_away": "Look away",
-                  "shine": "Polish an icon", "trash": "Look in the Trash", "empty_trash": "Empty the Trash"}
+                  "shine": "Polish an icon", "trash": "Look in the Trash", "empty_trash": "Empty the Trash",
+                  "sit_corner": "Sit in the corner"}
 LIMBS = {"Arms", "ForeArms", "Hands", "UpLegs", "Legs", "Feet"} | {
     s + p for s in ("Left", "Right") for p in ("Arm", "ForeArm", "Hand", "UpLeg", "Leg", "Foot")}
 TURNS = {"Hips", "Spine", "Spine1", "Spine2", "Neck", "Head"}
@@ -207,7 +208,7 @@ def set_off(name: str, off: bool) -> str:
     folder().mkdir(parents=True, exist_ok=True)
     _off_file().write_text(json.dumps({
         "_about": "Her moves turned off: she never does them on her own, and says so if asked. Names as in her "
-                  "Animations list (her own: sit, read, stretch, look_away, shine, trash; added ones: their file "
+                  "Animations list (her own: sit, read, stretch, look_away, shine, trash, sit_corner; added ones: their file "
                   "names in the moves folder).", "off": now}, indent=1) + "\n", encoding="utf-8")
     _tell_windows({"off": now})
     said = "off: I won't do it any more" if off else "back on"

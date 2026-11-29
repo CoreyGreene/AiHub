@@ -20,6 +20,8 @@ const TURNS = ["Hips", "Spine", "Spine1", "Spine2", "Neck", "Head"];
 const FINGERS = { Thumb: 0.35, Index: 1, Middle: 1, Ring: 1, Pinky: 1 };  // how much each curls
 const CURL = [70, 85, 60];  // degrees at each joint of a finger, in a fist
 const smooth = (u) => u * u * (3 - 2 * u);
+const HELD = { can: true, cloth: true };  // things a move can put in her hand (moves.js: held)
+const CAN_COLORS = [0xc8102e, 0x1f7a3a, 0x2b5fb0, 0xd9d9d9, 0xf2a900];
 
 export class Activities {
   constructor(character, extra = []) {
@@ -50,8 +52,11 @@ export class Activities {
       });
       if (keys[0].t > 0) keys.unshift({ t: 0, q: this.stand.q, lift: 0 });  // she starts from standing
       const info = { name: move.name, title: move.title || move.name, about: move.about || "", seconds: move.seconds || [8, 12],
-                     chance: move.chance ?? 1, needs: move.needs || null, face: move.face || null, faceYouAt: move.faceYouAt ?? null };
-      this.moves.set(move.name, { info, keys, loop: !!move.loop, sway: Array.isArray(move.sway) ? move.sway : [], prop: move.prop || null });
+                     chance: move.chance ?? 1, needs: move.needs || null, face: move.face || null, faceYouAt: move.faceYouAt ?? null,
+                     emptiesTrashAt: move.emptiesTrashAt ?? null };
+      const held = (Array.isArray(move.held) ? move.held : []).filter((h) => HELD[h?.thing]);
+      this.moves.set(move.name, { info, keys, loop: !!move.loop, sway: Array.isArray(move.sway) ? move.sway : [],
+                                  prop: move.prop || null, held });
       return true;
     } catch (err) {
       console.warn(`The move "${move.name}" couldn't be read:`, err);
@@ -231,7 +236,165 @@ export class Activities {
       this.book.visible = !!reading && reading.weight * still > 0.6;
       if (this.book.visible) this.holdBook(reading.since);
     }
+    this.holdThings(playing, still, t);
     return lift * still;
+  }
+
+  // ---- things in her hands (a move's `held`: a can, a cloth), and ones she has let go of: they fall, bounce, lie on
+  // the floor a while, and fade. Held ones are in her space (they go where her hand does); let go, they're in the
+  // scene's (they stay where they fell as she walks off) ----
+  holdThings(playing, still, t) {
+    const dt = Math.max(0, Math.min(0.1, t - (this.lastT ?? t)));
+    this.lastT = t;
+    this.inHand ??= new Map();  // "move@start|i": {mesh, at (where it was), v (how fast it moves), gone}
+    this.loose ??= [];
+    const live = new Set();
+    for (const l of playing) {
+      if (!l.move.held.length || l.weight * still < 0.5) continue;
+      const run = `${l.name}@${(t - l.since).toFixed(1)}`;
+      l.move.held.forEach((h, i) => {
+        const key = `${run}|${i}`, from = h.from ?? 0, to = h.to ?? Infinity;
+        if (l.since < from) return;
+        let got = this.inHand.get(key);
+        live.add(key);
+        if (l.since >= to) {  // let go: dropped (it falls), or put away (it goes)
+          if (got && !got.gone) {
+            got.gone = true;
+            if (h.drop) this.letGo(got, h, t); else got.mesh.removeFromParent();
+          }
+          if (!got) this.inHand.set(key, { gone: true });  // its time was missed (a slow frame): never made
+          return;
+        }
+        if (!got) {
+          got = { mesh: this.makeThing(h.thing), at: null, v: V(0, 0, 0), thing: h.thing };
+          this.ch.root.add(got.mesh);
+          this.inHand.set(key, got);
+        }
+        this.inHandAt(got, h, dt);
+      });
+    }
+    for (const [key, got] of this.inHand) {  // its move has ended (or she was stopped): gone from her hand
+      if (live.has(key)) continue;
+      if (!got.gone) got.mesh?.removeFromParent();
+      this.inHand.delete(key);
+    }
+    this.fall(dt, t);
+  }
+
+  /** A can (of soda) or a cloth, life-sized to her (a little bigger, to read on the desktop), in metres. */
+  makeThing(thing) {
+    const k = (this.ch.height / 1.7) * 1.35;
+    const fade = (m) => Object.assign(m, { transparent: true });
+    if (thing === "cloth") {
+      // a rag bunched up under her palm (flat, it would be edge-on to the desktop's side view, and vanish)
+      const g = new THREE.SphereGeometry(0.05 * k, 12, 8);
+      g.scale(1, 1.15, 0.42);
+      const p = g.attributes.position;
+      for (let i = 0; i < p.count; i++) {
+        // lumpy, from where each point is (so the points along the sphere's seam move together: no cracks)
+        const lump = 1 + 0.13 * Math.sin((p.getX(i) * 140 + p.getY(i) * 90) / k) * Math.cos(p.getZ(i) * 260 / k);
+        p.setXYZ(i, p.getX(i) * lump, p.getY(i) * lump, p.getZ(i) * lump);
+      }
+      g.computeVertexNormals();
+      const cloth = new THREE.Mesh(g, fade(new THREE.MeshStandardMaterial({ color: 0xf2c230, roughness: 1, flatShading: true })));
+      cloth.userData.r = 0.007 * k;
+      return cloth;
+    }
+    const r = 0.033 * k, tall = 0.122 * k;
+    const metal = fade(new THREE.MeshStandardMaterial({ color: 0xcfd3d8, metalness: 0.85, roughness: 0.3 }));
+    const paint = fade(new THREE.MeshStandardMaterial({ color: CAN_COLORS[Math.floor(Math.random() * CAN_COLORS.length)],
+                                                        metalness: 0.45, roughness: 0.35 }));
+    const can = new THREE.Group();
+    can.add(new THREE.Mesh(new THREE.CylinderGeometry(r, r, tall, 20), [paint, metal, metal]));
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(r * 1.01, r * 1.01, tall * 0.22, 20, 1, true),
+                                fade(new THREE.MeshStandardMaterial({ color: 0xf4f4f4, roughness: 0.5 })));
+    band.position.y = tall * 0.05;
+    can.add(band);
+    can.userData.r = r;
+    return can;
+  }
+
+  // a held thing, in her hand this frame: a can in her fist (upright, as the knuckles run), a cloth under her palm
+  inHandAt(got, h, dt) {
+    const ch = this.ch, side = h.hand === "Left" ? "Left" : "Right";
+    const wrist = this.bones[side + "Hand"], mid = this.bones[`${side}HandMiddle1`] || wrist;
+    const index = this.bones[`${side}HandIndex1`], pinky = this.bones[`${side}HandPinky1`];
+    if (!wrist || !index || !pinky) return;
+    ch.root.updateMatrixWorld(true);
+    const local = (b) => ch.root.worldToLocal(b.getWorldPosition(new THREE.Vector3()));
+    const w = local(wrist), m = local(mid), i = local(index), p = local(pinky);
+    const palm = p.clone().sub(w).cross(i.clone().sub(w)).multiplyScalar(SIDES[side]).normalize();
+    const r = got.mesh.userData.r, mesh = got.mesh;
+    if (got.thing === "cloth") {  // flat under her hand, as on whatever she's rubbing
+      mesh.position.copy(m).lerp(w, 0.35);
+      mesh.position.y -= r * 3;
+      const ahead = m.clone().sub(w).setY(0);
+      if (ahead.lengthSq() < 1e-8) ahead.set(0, 0, 1);
+      ahead.normalize();
+      const flat = V(0, 1, 0), across = new THREE.Vector3().crossVectors(ahead, flat);
+      mesh.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(across, ahead, flat));
+    } else {
+      mesh.position.copy(m).lerp(w, 0.15).addScaledVector(palm, r * 1.1);
+      // upright, tipped a little the way her knuckles run (always as if held the right way up)
+      const axis = p.clone().sub(i).normalize();
+      if (axis.y < 0) axis.negate();
+      mesh.quaternion.setFromUnitVectors(V(0, 1, 0), axis.lerp(V(0, 1, 0), 0.75).normalize());
+    }
+    // how fast it's moving (in the scene), so it flies on when let go
+    const world = mesh.getWorldPosition(new THREE.Vector3());
+    if (got.at && dt > 0) got.v.copy(world).sub(got.at).divideScalar(dt);
+    got.at = world;
+  }
+
+  // let go of a held thing: into the scene, moving as her hand was (and thrown, if the move says: her terms, m/s)
+  letGo(got, h, t) {
+    const root = this.ch.root, scene = root.parent, mesh = got.mesh;
+    if (!scene) return mesh.removeFromParent();
+    root.updateMatrixWorld(true);
+    const s = root.getWorldScale(new THREE.Vector3()).y;  // scene units a metre
+    scene.attach(mesh);
+    // dropped, it moves on as her hand was; thrown, mostly as the move says (her swing would fling it off the screen)
+    const v = got.v.clone().multiplyScalar(Array.isArray(h.throw) ? 0.15 : 1);
+    if (Array.isArray(h.throw)) v.add(V(...h.throw).applyQuaternion(root.getWorldQuaternion(new THREE.Quaternion())).multiplyScalar(s));
+    const floor = root.getWorldPosition(new THREE.Vector3()).y - this.ch.lift * s;  // her feet are on it
+    this.loose.push({ mesh, v, s, floor, r: mesh.userData.r * s, born: t, bounces: 0, spin: (Math.random() < 0.5 ? -1 : 1) * (5 + Math.random() * 5) });
+  }
+
+  fall(dt, t) {
+    const Z = V(0, 0, 1);
+    for (const c of [...this.loose]) {
+      const age = t - c.born;
+      if (age > 13 || age < 0) {
+        c.mesh.removeFromParent();
+        this.loose.splice(this.loose.indexOf(c), 1);
+        continue;
+      }
+      if (age > 12) c.mesh.traverse((o) => { if (o.material) for (const m of [].concat(o.material)) m.opacity = 13 - age; });
+      const pos = c.mesh.position, rest = c.floor + c.r;  // lying on its side: its middle one radius up
+      if (!c.lying) {
+        c.v.y -= 9.8 * c.s * dt;
+        pos.addScaledVector(c.v, dt);
+        c.mesh.rotateOnWorldAxis(Z, c.spin * dt);  // tumbling as it falls
+        if (pos.y > rest) continue;
+        pos.y = rest;
+        if (c.v.y < -1.2 * c.s && c.bounces < 2) {  // a bounce, smaller each time
+          c.v.y *= -0.3;
+          c.v.x *= 0.55;
+          c.v.z *= 0.55;
+          c.spin *= -0.5;
+          c.bounces++;
+          continue;
+        }
+        c.lying = true;  // down: on its side, sliding to a stop
+        const axis = V(0, 1, 0).applyQuaternion(c.mesh.quaternion);
+        c.lie = new THREE.Quaternion().setFromUnitVectors(V(0, 1, 0), V(axis.x >= 0 ? 1 : -1, 0, 0));
+        c.v.y = 0;
+      }
+      c.mesh.quaternion.slerp(c.lie, Math.min(1, dt * 14));
+      pos.x += c.v.x * dt;
+      pos.z += c.v.z * dt;
+      c.v.multiplyScalar(Math.max(0, 1 - dt * 5));
+    }
   }
 
   sway(list, w, t, since) {
