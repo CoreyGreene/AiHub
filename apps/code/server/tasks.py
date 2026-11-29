@@ -104,6 +104,8 @@ def as_json(task: dict) -> dict:
             "finished": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(task["finished"])) if task.get("finished") else None,
             "minutes": round(took, 1) if took is not None else None,
             "final_check": task.get("final_check"),
+            "picked_up": {"start_at": task["resume"]["start_at"], "stories": len(task["resume"]["stories"]),
+                          "from": task["resume"].get("from", "")} if task.get("resume") else None,
         },
     }
 
@@ -140,7 +142,8 @@ def edit(task_id: str, data: dict) -> dict:
         if task["state"] == "running":
             raise TaskError("It's working on that task: Stop it first to change it.")
         if task["state"] == "done":   # (a finished one, changed: back in the list as a fresh run, as Run again does)
-            task.update(job="", conversation="", worktree_made=None, started=None, finished=None, final_check=None)
+            task.update(job="", conversation="", worktree_made=None, started=None, finished=None, final_check=None,
+                        resume=None)
         task.update(_clean(data), state="queued", message="")
         _save()
         return task
@@ -175,7 +178,92 @@ def again(task_id: str) -> dict:
         if task["state"] == "running":
             raise TaskError("It's still working on that task.")
         task.update(state="queued", job="", conversation="", worktree_made=None, message="", started=None,
-                    finished=None, final_check=None)
+                    finished=None, final_check=None, resume=None)   # (from the start: its research again too)
+        _save()
+        return task
+
+
+def _last_plan(conv_id: str) -> tuple[dict | None, str, list]:
+    """A conversation's last answer's stories plan (kind "stories", with steps), that answer's text, and the files it
+    changed."""
+    conv = history.get(conv_id) if conv_id else None
+    for msg in reversed((conv or {}).get("messages", [])):
+        plan = msg.get("plan") if msg.get("role") == "assistant" else None
+        if plan and plan.get("kind") == "stories" and plan.get("steps"):
+            return plan, msg.get("content") or "", msg.get("changes") or []
+    return None, "", []
+
+
+def stories_of(task_id: str) -> dict:
+    """A finished task's stories from its last run, to pick it up from: {stories: [{title, detail, state}], size,
+    suggested start (the first not done)}."""
+    with _lock:
+        _load()
+        task = _find(task_id)
+        plan, answer, _ = _last_plan(task.get("conversation", ""))
+    if plan is None:
+        raise TaskError("Its last run has no stories to pick up from (it had no research, or it stopped first).")
+    steps = plan["steps"]
+    # (runs before 2026-11-29 kept only a story's first 2,000 characters: the whole one, from the research's answer)
+    written = {x["title"]: x["detail"] for x in jobs._read_stories(answer)}
+    for x in steps:
+        if len(written.get(x.get("text"), "")) > len(x.get("detail", "")):
+            x = x.update(detail=written[x["text"]])
+    first = next((k for k, x in enumerate(steps, 1) if x.get("state") != "done"), len(steps))
+    return {"stories": [{"title": x.get("text", ""), "detail": x.get("detail", ""), "state": x.get("state", "")}
+                        for x in steps], "size": plan.get("size", ""), "start_at": first,
+            "worktree_there": _worktree_there(task)}
+
+
+def _worktree_there(task: dict) -> bool:
+    made = task.get("worktree_made") or {}
+    import os
+    return not task.get("worktree") or bool(made.get("path") and os.path.isdir(made["path"]))
+
+
+def pickup(task_id: str, data: dict) -> dict:
+    """Put a finished task back in the list, to carry on from its earlier research: data's stories (as given:
+    the user may have changed them), from story start_at on, in the same worktree. No new research. Settings in data
+    (model, thinking, limit_minutes) replace the task's. It waits for Go."""
+    with _lock:
+        _load()
+        task = _find(task_id)
+        if task["state"] in ("running", "queued"):
+            raise TaskError("Pick up a task that has finished, failed or stopped.")
+        plan, answer, changes = _last_plan(task.get("conversation", ""))
+        stories = []
+        for x in data.get("stories") or []:
+            title = str(x.get("title") or "").strip()
+            detail = str(x.get("detail") or "").strip()
+            if title or detail:
+                stories.append({"title": title or detail.split("\n", 1)[0][:80], "detail": detail})
+        if not stories:
+            raise TaskError("Keep at least one story.")
+        if len(stories) > jobs.MAX_STORIES:
+            raise TaskError(f"At most {jobs.MAX_STORIES} stories.")
+        start = max(1, min(int(data.get("start_at") or 1), len(stories)))
+        if start > 1 and not _worktree_there(task):
+            raise TaskError("Its worktree is gone, so the earlier stories' changes are too: start at story 1.")
+        old = (plan or {}).get("steps") or []
+        said = jobs.story_sections(answer)
+        notes = {}
+        for k in range(1, start):   # (the stories before start: what each said it did, for the ones after)
+            step = old[k - 1] if k <= len(old) else {}
+            notes[str(k)] = step.get("note") or jobs._tail(said.get(k, ""), 2000)
+        before = ""
+        step = old[start - 1] if start <= len(old) else {}
+        if step.get("state") in ("failed", "out of time", "stopped"):   # (what went wrong there last time)
+            before = step.get("report") or ("It was stopped or cut off partway. The end of what it said:\n"
+                                            + jobs._tail(said.get(start, ""), 2500))
+            files = sorted({c.get("path", "") for c in changes if c.get("path")})
+            if files:
+                before += "\nFiles that run changed (all its stories): " + ", ".join(files)
+        changed = {k: data[k] for k in ("model", "thinking", "limit_minutes") if data.get(k) not in (None, "")}
+        merged = _clean({**{k: task[k] for k in FIELDS}, **changed})
+        task.update(merged, state="queued", job="", conversation="", worktree_made=task.get("worktree_made"),
+                    message="", started=None, finished=None, final_check=None,
+                    resume={"stories": stories, "start_at": start, "notes": notes, "before": before,
+                            "size": (plan or {}).get("size", ""), "from": task.get("conversation", "")})
         _save()
         return task
 
@@ -226,7 +314,8 @@ def _run():
                                    plan_minutes=task.get("plan_minutes", 8),
                                    research_model=task.get("research_model", ""),
                                    one_conversation=task.get("one_conversation", False),
-                                   research_thinking=task.get("research_thinking", ""))
+                                   research_thinking=task.get("research_thinking", ""),
+                                   resume=task.get("resume"))
         except asking.AskError as err:
             with _lock:
                 task.update(state="failed", message=str(err), finished=time.time())

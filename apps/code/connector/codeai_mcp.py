@@ -9,7 +9,8 @@ Hand-rolled on purpose (no packages to install): MCP over stdio is JSON-RPC 2.0,
 
     Tools: codeai_ask, codeai_result, codeai_queue, codeai_stop, codeai_models, codeai_history,
            codeai_bulk_start, codeai_bulk_status, codeai_bulk_stop,
-           codeai_task_add, codeai_tasks, codeai_tasks_go, codeai_tasks_stop, codeai_task_remove (the Task queue tab)
+           codeai_task_add, codeai_tasks, codeai_tasks_go, codeai_tasks_stop, codeai_task_remove,
+           codeai_task_stories, codeai_task_pickup (the Task queue tab)
 """
 
 import json
@@ -235,6 +236,8 @@ def _task_line(n: int, t: dict) -> str:
     line += f"\n   {t.get('model') or 'default model'}, {t['limit_minutes']} min, {where}"
     if t.get("worktree") and not t.get("worktree_made"):
         line += f" -> worktree \"{t.get('worktree_name', '')}\" when it starts"
+    if t.get("resume"):
+        line += f"\n   picked up from earlier research: story {t['resume']['start_at']} of {len(t['resume']['stories'])}"
     live = t.get("live") or {}
     plan = live.get("plan")
     if plan and plan.get("steps"):
@@ -291,6 +294,30 @@ def tasks_go() -> str:
 def tasks_stop() -> str:
     api("POST", "/api/tasks-stop")
     return "Stopped: the task being worked on stops where it is, and the next one doesn't start."
+
+
+def task_stories(task: str) -> str:
+    """A finished task's stories from its last run (to pick it up from)."""
+    data = api("GET", f"/api/tasks/{task}/stories")
+    lines = [f"Size: {data.get('size') or '?'}; first story not done: {data['start_at']}"
+             + ("" if data.get("worktree_there") else " (its worktree is gone: only story 1 can be the start)")]
+    for n, x in enumerate(data["stories"], 1):
+        lines.append(f"\n## Story {n}: {x['title']}  [{x.get('state') or 'waiting'}]\n{x['detail']}")
+    return "\n".join(lines)
+
+
+def task_pickup(task: str, start_at: int = 0, stories: list | None = None, model: str = "", thinking: str = "",
+                limit_minutes: float = 0) -> str:
+    """Back in the queue from its research: no new research, from story start_at on, in the same worktree."""
+    if stories is None:
+        stories = api("GET", f"/api/tasks/{task}/stories")["stories"]
+    if not start_at:
+        start_at = api("GET", f"/api/tasks/{task}/stories")["start_at"]
+    body = {"stories": [{"title": x.get("title", ""), "detail": x.get("detail", "")} for x in stories],
+            "start_at": start_at, "model": model, "thinking": thinking, "limit_minutes": limit_minutes or None}
+    t = api("POST", f"/api/tasks/{task}/pickup", body)
+    return (f"Task {t['id']} is back in the queue, picking up at story {t['resume']['start_at']} of "
+            f"{len(t['resume']['stories'])} (no new research). It waits for Go.")
 
 
 def task_remove(task: str) -> str:
@@ -424,6 +451,21 @@ TOOLS = [
     {"name": "codeai_tasks_stop", "function": tasks_stop,
      "description": "Stop the Task queue: the task being worked on stops, and the next doesn't start.",
      "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "codeai_task_stories", "function": task_stories,
+     "description": "A finished task's stories from its last research (title, Do/Files/Done when, how each went), "
+                    "to pick it up from with codeai_task_pickup.",
+     "inputSchema": {"type": "object", "required": ["task"], "properties": {"task": {**S, "description": "Its id."}}}},
+    {"name": "codeai_task_pickup", "function": task_pickup,
+     "description": "Put a finished, failed or stopped task back in the queue from its earlier research: no new "
+                    "research, its stories done in order from start_at (the ones before count as done, their changes "
+                    "already in its worktree). Give stories to change them (the whole list, [{title, detail}]); "
+                    "leave it out to keep them. It waits for Go.",
+     "inputSchema": {"type": "object", "required": ["task"], "properties": {
+         "task": {**S, "description": "Its id."},
+         "start_at": {"type": "integer", "description": "The story to start at (default: the first not done)."},
+         "stories": {"type": "array", "items": {"type": "object", "properties": {"title": S, "detail": S}}},
+         "model": {**S, "description": "The working model (default: the task's)."},
+         "thinking": S, "limit_minutes": {"type": "number"}}}},
     {"name": "codeai_task_remove", "function": task_remove,
      "description": "Remove a task from the Task queue (not one that's running).",
      "inputSchema": {"type": "object", "required": ["task"], "properties": {"task": {**S, "description": "Its id."}}}},

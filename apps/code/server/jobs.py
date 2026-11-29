@@ -41,7 +41,7 @@ def submit(conv_id: str | None, model_id: str, prompt: str, source: str = "you",
            can_edit: bool = False, bulk: dict | None = None, work_folder: str = "", can_run: bool = False,
            editor_path: str = "", limit_minutes: float = 0, plan_first: bool = False, build_check: bool = True,
            plan_minutes: float = 0, research_model: str = "", one_conversation: bool = False,
-           research_thinking: str = "") -> str:
+           research_thinking: str = "", resume: dict | None = None) -> str:
     """Queue a question in a conversation (the question is already saved in it). bulk: a bulk item's
     {run, index, messages, folders, on_done} instead of a conversation. work_folder: the conversation's one
     folder (Ask → Work folder): its tools see only that folder, like a bulk job's."""
@@ -65,7 +65,9 @@ def submit(conv_id: str | None, model_id: str, prompt: str, source: str = "you",
             # Split research and work (Advanced): the research model writes the stories, the working model (model)
             # does them in order; one_conversation: one conversation through all of them (else each its own)
             "research_model": research_model or "", "work_model": model_id, "one_conversation": bool(one_conversation),
-            "research_thinking": research_thinking or "",   # its own thinking level ("" = the working model's)   # Planning time (Advanced): minutes to write the plan (0: the time limit)
+            "research_thinking": research_thinking or "",
+            # Picked up (Task queue → Pick up): earlier research's stories, from a story on; no new research
+            "resume": resume or None,   # its own thinking level ("" = the working model's)   # Planning time (Advanced): minutes to write the plan (0: the time limit)
             "build_check": bool(build_check),   # Build and test to check its work (Advanced): off, it doesn't build   # Plan first (Advanced): the plan and its steps from the start
             "began": None, "phase_began": None, "paused": "",   # paused: the command it's running (not counted)   # when it started answering, and its current part (try, plan, step)
             "plan": None,   # the 20-minute rule's plan, once it has one: {phase, steps: [{text, state}]}
@@ -275,7 +277,7 @@ def _answer(job_id: str, job: dict):
     state = {"started": time.time(), "count": 0, "writing": 0.0, "thought": 0,
              "template": settings.template(m, job["thinking_level"]), "budget": settings.budget(m, job["thinking_level"])}
     question = next((x["content"] for x in reversed(messages) if x["role"] == "user"), job["prompt"])
-    if job.get("research_model"):
+    if job.get("research_model") or job.get("resume"):
         finish = _split(job_id, job, instructions, definitions, state, has_editor, question)
     elif job.get("plan_first"):   # (Plan first: the plan, then its steps, from the start)
         finish = _rescue(job_id, job, m, instructions, definitions, state, has_editor, question, first=True)
@@ -766,55 +768,73 @@ def _split(job_id, job, instructions, definitions, state, has_editor, question) 
     testing = ("a build or the project's tests; you can't look at a window" if job.get("build_check", True)
                else "the user will build and check it: no build or tests")
 
-    # --- research
-    m = settings.model(research) or {}
-    _say(job_id, f"**Research ({names[research]}): reading the project, then writing the stories.**\n\n")
-    _update(job_id, message="", plan={"phase": "planning", "kind": "stories", "steps": [], "minutes": limit,
-                                      "research": names[research], "work": names[work_model]})
-    _fresh_thinking(job, m, state, job.get("research_thinking", ""))
-    text = _fill_research(question, testing) + finder.head_start(work, question)
-    before, thinking_before = len(job["answer"]), len(job["thinking"])
-    before_steps = len(job["steps"])
-    research_began = before
-    finish = _talk(job_id, job, m, [system, {"role": "user", "content": text}], looking, state, has_editor,
-                   time.time() + (job.get("plan_limit") or limit) * 60)
-    if finish in ("stopped", "lost"):
-        _set_plan(job_id, phase="stopped")
-        return finish
-    stories = _read_stories(job["answer"][before:])
-    if finish == "time" and not stories:   # (out of research time: one last turn to write them down)
-        _say(job_id, "\n\n*(Out of research time: one last turn to write the stories down.)*\n\n")
-        notes = _learned(job, since=before_steps, notes=False) + "\n\n" + _tail(
-            job["thinking"][thinking_before:] + "\n" + job["answer"][before:], 20_000)
-        stories = (_write_down(job_id, job, m, system, question, notes, "the stories",
-                               STORIES_FORM.format(most=MAX_STORIES), has_editor, state, _read_stories)
-                   or _read_stories(job["thinking"][thinking_before:]))
-    size = re.search(r"^\W*Size\W*\s*(small|medium|large)\b", job["answer"][research_began:], re.I | re.M)
-    if not stories:
-        _say(job_id, "\n\n**I'm unable to do this: the research wrote no stories.**")
-        _set_plan(job_id, phase="unable")
-        return "unable"
-    problems = _story_problems(stories, work)
-    if problems:
-        # their format checked: off, one short turn (no tools, no thinking, no new research) to write them out again
-        _say(job_id, "\n\n*(The stories weren't in the format asked for: one turn to write them out again.)*\n\n")
-        state["template"], state["budget"] = settings.template(m, "off"), 0
-        written = "\n\n".join(f"## Story {n}: {x['title']}\n{x['detail']}" for n, x in enumerate(stories, 1))
-        before = len(job["answer"])
-        _talk(job_id, job, m, [system, {"role": "user", "content": (
-            f"The request:\n{question}\n\nYou wrote these stories for it:\n\n{written}\n\nWhat's wrong with them:\n- "
-            + "\n- ".join(problems) + "\n\nWrite the same stories out again, fixed: no new research, nothing else. Each "
-            "exactly so:\n\n## Story 1: <a short title, under 10 words>\nDo: what to change, exactly (which function or "
-            "lines, and how)\nFiles: the files it touches\nDone when: how to tell it worked")}],
-              [], state, has_editor, time.time() + LAST_PLAN_SECONDS)
-        again = _read_stories(job["answer"][before:])
-        if again and len(_story_problems(again, work)) < len(problems):
-            stories = again
-        else:
-            _say(job_id, "\n\n*(The rewrite was no better: the stories as first written are used.)*")
+    resume = job.get("resume") or {}
+    start = 1
+    if resume:
+        # picked up: the earlier research's stories (perhaps changed by the user), from story start_at on; the stories
+        # before it are already done, their changes in the worktree
+        stories = [{"title": x["title"], "detail": x.get("detail", "")} for x in resume["stories"]]
+        start = max(1, min(int(resume.get("start_at") or 1), len(stories)))
+        size = resume.get("size", "")
+        names[research] = "earlier research"
+        _say(job_id, f"**Picked up from earlier research: {len(stories)} stor{'y' if len(stories) == 1 else 'ies'}"
+                     + (f", starting at story {start} (" + ("story 1 was" if start == 2 else f"stories 1 to {start - 1} were")
+                        + " done before, in this worktree)" if start > 1 else "") + ".**\n\n" + "\n\n".join(
+                         f"## Story {n}: {x['title']}\n{x['detail']}" for n, x in enumerate(stories, 1)) + "\n")
+    else:
+        # --- research
+        m = settings.model(research) or {}
+        _say(job_id, f"**Research ({names[research]}): reading the project, then writing the stories.**\n\n")
+        _update(job_id, message="", plan={"phase": "planning", "kind": "stories", "steps": [], "minutes": limit,
+                                          "research": names[research], "work": names[work_model]})
+        _fresh_thinking(job, m, state, job.get("research_thinking", ""))
+        text = _fill_research(question, testing) + finder.head_start(work, question)
+        before, thinking_before = len(job["answer"]), len(job["thinking"])
+        before_steps = len(job["steps"])
+        research_began = before
+        finish = _talk(job_id, job, m, [system, {"role": "user", "content": text}], looking, state, has_editor,
+                       time.time() + (job.get("plan_limit") or limit) * 60)
+        if finish in ("stopped", "lost"):
+            _set_plan(job_id, phase="stopped")
+            return finish
+        stories = _read_stories(job["answer"][before:])
+        if finish == "time" and not stories:   # (out of research time: one last turn to write them down)
+            _say(job_id, "\n\n*(Out of research time: one last turn to write the stories down.)*\n\n")
+            notes = _learned(job, since=before_steps, notes=False) + "\n\n" + _tail(
+                job["thinking"][thinking_before:] + "\n" + job["answer"][before:], 20_000)
+            stories = (_write_down(job_id, job, m, system, question, notes, "the stories",
+                                   STORIES_FORM.format(most=MAX_STORIES), has_editor, state, _read_stories)
+                       or _read_stories(job["thinking"][thinking_before:]))
+        size = re.search(r"^\W*Size\W*\s*(small|medium|large)\b", job["answer"][research_began:], re.I | re.M)
+        size = size.group(1).lower() if size else ""
+        if not stories:
+            _say(job_id, "\n\n**I'm unable to do this: the research wrote no stories.**")
+            _set_plan(job_id, phase="unable")
+            return "unable"
+        problems = _story_problems(stories, work)
+        if problems:
+            # their format checked: off, one short turn (no tools, no thinking, no new research) to write them out again
+            _say(job_id, "\n\n*(The stories weren't in the format asked for: one turn to write them out again.)*\n\n")
+            state["template"], state["budget"] = settings.template(m, "off"), 0
+            written = "\n\n".join(f"## Story {n}: {x['title']}\n{x['detail']}" for n, x in enumerate(stories, 1))
+            before = len(job["answer"])
+            _talk(job_id, job, m, [system, {"role": "user", "content": (
+                f"The request:\n{question}\n\nYou wrote these stories for it:\n\n{written}\n\nWhat's wrong with them:\n- "
+                + "\n- ".join(problems) + "\n\nWrite the same stories out again, fixed: no new research, nothing else. Each "
+                "exactly so:\n\n## Story 1: <a short title, under 10 words>\nDo: what to change, exactly (which function or "
+                "lines, and how)\nFiles: the files it touches\nDone when: how to tell it worked")}],
+                  [], state, has_editor, time.time() + LAST_PLAN_SECONDS)
+            again = _read_stories(job["answer"][before:])
+            if again and len(_story_problems(again, work)) < len(problems):
+                stories = again
+            else:
+                _say(job_id, "\n\n*(The rewrite was no better: the stories as first written are used.)*")
     _update(job_id, plan={"phase": "steps", "kind": "stories", "minutes": limit, "research": names[research],
-                          "work": names[work_model], "size": size.group(1).lower() if size else "",
-                          "steps": [{"text": x["title"], "detail": x["detail"], "state": "waiting"} for x in stories]})
+                          "work": names[work_model], "size": size,
+                          "steps": [{"text": x["title"], "detail": x["detail"],
+                                     "state": "done" if n < start else "waiting",
+                                     "note": (resume.get("notes") or {}).get(str(n), "") if n < start else ""}
+                                    for n, x in enumerate(stories, 1)]})
 
     # --- work: the working model, loaded once, the stories in order
     _say(job_id, f"\n\n---\n**Work ({names[work_model]}): {len(stories)} stor{'y' if len(stories) == 1 else 'ies'}, "
@@ -823,14 +843,22 @@ def _split(job_id, job, instructions, definitions, state, has_editor, question) 
     models.ensure(work_model, on_stage=lambda stage: _update(job_id, status=stage))
     m = settings.model(work_model) or {}
     titles = "\n".join(f"{n}. {x['title']}" for n, x in enumerate(stories, 1))
-    done, talk = [], None
+    done = [f"Story {k}: {(resume.get('notes') or {}).get(str(k)) or '(done in an earlier run)'}"
+            for k in range(1, start)]
+    talk = None
     for n, story in enumerate(stories, 1):
+        if n < start:   # (picked up further on: done before)
+            continue
         _set_plan(job_id, step=n, state="working")
         _update(job_id, message="")
         _fresh_thinking(job, m, state)
         _say(job_id, f"\n\n---\n**Story {n} of {len(stories)}:** {story['title']}\n\n")
         before = len(job["answer"])
         head = finder.head_start(work, story["title"] + "\n" + story["detail"])
+        if n == start and resume.get("before"):   # (picked up at a story that went wrong last time)
+            head = ("\n\n(This story was tried before and didn't work. What happened then:\n" + resume["before"] +
+                    "\nThat attempt's changes may still be in the files: look at them before you change anything.)"
+                    + head)
         ask = ("Your job now is " + _story_text(n, story).replace("Story", "story", 1) + f" (of {len(stories)}).\n\nDo "
                "just this story, then finish with a short note: which files you changed and anything the next story "
                "needs to know." + head)
@@ -850,12 +878,14 @@ def _split(job_id, job, instructions, definitions, state, has_editor, question) 
             finish = _talk(job_id, job, m, [system, {"role": "user", "content": text}], definitions, state,
                            has_editor, time.time() + limit * 60)
         done.append(f"Story {n}: {_tail(job['answer'][before:], 2000) or '(no note)'}")   # (its closing note: the end)
+        _story_mark(job_id, n, note=done[-1].split(": ", 1)[1])   # (kept with the plan: a pick-up later uses it)
         if finish in ("stopped", "lost"):
             _set_plan(job_id, step=n, state="stopped", phase="stopped")
             return finish
         if finish == "time":   # (the stories go in order: one that fails stops the run)
             _say(job_id, f"\n\n**Story {n} ran out of time, so the run stops here: {n - 1} of {len(stories)} "
                          "stories done.**")
+            _story_mark(job_id, n, report=f"It ran out of its {limit:g} minutes. Its closing words:\n" + done[-1])
             _set_plan(job_id, step=n, state="out of time", phase="unable")
             return "unable"
         if job.get("build_check", True) and work:
@@ -883,6 +913,8 @@ def _split(job_id, job, instructions, definitions, state, has_editor, question) 
                 if not passed:
                     _say(job_id, f"\n\n**Story {n} still fails its checks, so the run stops here: {n - 1} of "
                                  f"{len(stories)} stories done.**\n\n```\n{report[-1500:]}\n```")
+                    _story_mark(job_id, n, report="Its checks failed, even after a turn to fix them:\n" +
+                                _check_report(report, 3000))
                     _set_plan(job_id, step=n, state="failed", phase="unable")
                     return "unable"
         _set_plan(job_id, step=n, state="done")
@@ -936,6 +968,30 @@ def _check_story(job_id, job, story) -> tuple[bool, str]:
     finally:
         _update(job_id, paused="")
     return not failed, "\n\n".join(failed)
+
+
+def _story_mark(job_id: str, n: int, **fields) -> None:
+    """Keep something on story n of the plan (its closing note, what went wrong): saved with the answer, for a pick-up."""
+    with _lock:
+        plan = _jobs[job_id]["plan"]
+        if plan and 0 < n <= len(plan["steps"]):
+            plan["steps"][n - 1].update(fields)
+
+
+STORY_HEAD = re.compile(r"^\*\*Story (\d+) of \d+:\*\*", re.M)
+
+
+def story_sections(answer: str) -> dict[int, str]:
+    """What an answer said under each "**Story n of m:**" heading (the last time, if a story came up twice), for a
+    pick-up from a run before notes were kept on the plan."""
+    heads = list(STORY_HEAD.finditer(answer or ""))
+    out = {}
+    for k, h in enumerate(heads):
+        end = heads[k + 1].start() if k + 1 < len(heads) else len(answer)
+        text = answer[h.end():end]
+        text = text.split("\n**Final check", 1)[0].split("\n---\n**Final check", 1)[0]
+        out[int(h.group(1))] = text.strip()
+    return out
 
 
 def _set_plan(job_id: str, step: int = 0, state: str = "", phase: str = ""):

@@ -11,7 +11,7 @@ import time
 import traceback
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -128,6 +128,18 @@ async def task_move(task_id: str, body: dict) -> dict:
 @app.post("/api/tasks/{task_id}/again")
 async def task_again(task_id: str) -> dict:
     return _tasks(tasks.again, task_id)
+
+
+@app.get("/api/tasks/{task_id}/stories")
+async def task_stories(task_id: str) -> dict:
+    """Its last run's stories, to pick it up from."""
+    return _tasks(tasks.stories_of, task_id)
+
+
+@app.post("/api/tasks/{task_id}/pickup")
+async def task_pickup(task_id: str, request: Request) -> dict:
+    """Back in the list from its earlier research: {stories, start_at, model?, thinking?, limit_minutes?}."""
+    return _tasks(tasks.pickup, task_id, await request.json())
 
 
 @app.post("/api/tasks-go")

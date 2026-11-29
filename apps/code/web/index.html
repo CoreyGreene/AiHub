@@ -535,6 +535,40 @@
     </form>
   </dialog>
 
+  <dialog id="pickup-dialog" class="picker task-dialog">
+    <form id="pickup-form" method="dialog" novalidate>
+      <div class="picker-head">
+        <strong>Pick up from its research</strong>
+        <button id="pickup-cancel" type="button" class="button small-button">Cancel</button>
+      </div>
+      <p class="muted small">No new research: the stories below (change any of them first), done in order from the
+        story you pick, in the same worktree. The stories before it count as done: their changes are already there.</p>
+      <label class="field">
+        <span class="label">Start at story</span>
+        <select id="pickup-start" class="text-input"></select>
+      </label>
+      <p id="pickup-worktree-note" class="error-line" hidden>Its worktree is gone, so it can only start at story 1.</p>
+      <div id="pickup-stories" class="pickup-stories"></div>
+      <button id="pickup-add" type="button" class="button small-button">+ Add a story</button>
+      <label class="field">
+        <span class="label">Working model</span>
+        <select id="pickup-model" class="text-input"></select>
+      </label>
+      <label class="field" id="pickup-thinking-field">
+        <span class="label">Thinking</span>
+        <select id="pickup-thinking" class="text-input"></select>
+      </label>
+      <label class="field">
+        <span class="label">Time limit, each story</span>
+        <span class="limit-row"><input id="pickup-limit" class="text-input limit-input" type="number" min="1" max="240" step="1" value="20" inputmode="numeric"> minutes</span>
+      </label>
+      <p id="pickup-error" class="error-line" role="status" hidden></p>
+      <div class="task-dialog-actions">
+        <button id="pickup-save" type="submit" class="primary">Put it in the list</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="research-dialog" class="picker research-dialog">
     <div class="picker-head">
       <strong>Research prompt</strong>

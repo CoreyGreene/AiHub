@@ -720,3 +720,12 @@ button.task-main { cursor: pointer; }
 #view-ask.watching .watch-only { display: inline-flex; }
 #view-ask.watching .subtabs, #view-ask.watching #ask-form, #view-ask.watching #editor-panel { display: none !important; }
 #view-ask.watching .create-area { grid-template-columns: minmax(0, 1fr) !important; }
+
+/* Pick up: the earlier research's stories, each one editable */
+.pickup-stories { display: flex; flex-direction: column; gap: 10px; }
+.pickup-story { border: 1px solid var(--line); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 6px; }
+.pickup-story.is-skipped { opacity: 0.55; }
+.pickup-story-head { display: flex; gap: 8px; align-items: center; }
+.pickup-story-head input { flex: 1; min-width: 0; }
+.pickup-story textarea { min-height: 120px; font: 0.85rem/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.pickup-state { font-size: 0.75rem; white-space: nowrap; }

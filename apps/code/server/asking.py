@@ -20,7 +20,7 @@ def start(prompt: str, model: str = "", thinking: str = "", can_edit: bool = Fal
           can_run: bool = True, limit_minutes: float = 20, worktree: bool = False, conversation: str = "",
           source: str = "you", editor_path: str = "", worktree_name: str = "", plan_first: bool = False,
           build_check: bool = True, plan_minutes: float = 0, research_model: str = "",
-          one_conversation: bool = False, research_thinking: str = "") -> dict:
+          one_conversation: bool = False, research_thinking: str = "", resume: dict | None = None) -> dict:
     prompt = (prompt or "").strip()
     if not prompt:
         raise AskError(400, "Type a question first.")
@@ -70,7 +70,7 @@ def start(prompt: str, model: str = "", thinking: str = "", can_edit: bool = Fal
                              build_check=build_check,
                              plan_minutes=max(0.0, min(float(plan_minutes or 0), 240.0)),
                              research_model=research_model, one_conversation=one_conversation,
-                             research_thinking=research_thinking)
+                             research_thinking=research_thinking, resume=resume)
     except jobs.QueueFull as err:
         raise AskError(429, str(err)) from err
     return {"job": job_id, "conversation": conv_id, "worktree": made}

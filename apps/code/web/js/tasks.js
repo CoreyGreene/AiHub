@@ -135,6 +135,14 @@ function row(t, index, count) {
     : t.folder ? tilde(t.folder) + (t.worktree ? ` → worktree "${t.worktree_name}"` : "") : "all your folders";
   meta.textContent = `${modelName(t.model)} · ${t.limit_minutes} min · ${where}`;
   main.append(title, meta);
+  if (t.resume && t.state !== "done") {   // (picked up: its earlier research's stories, from one of them on)
+    const picked = document.createElement("span");
+    picked.className = "task-meta small";
+    const n = t.resume.stories.length;
+    picked.textContent = `Picked up from earlier research: story ${t.resume.start_at} of ${n}`
+      + (t.resume.start_at > 1 ? ` (1${t.resume.start_at > 2 ? `–${t.resume.start_at - 1}` : ""} done before)` : "");
+    main.append(picked);
+  }
   const live = t.live;
   if (t.state === "running" && live) {
     const now = document.createElement("span");
@@ -187,6 +195,9 @@ function row(t, index, count) {
   }
   if (editable) {   // (Save keeps it in the list without running it; a finished one goes back in as a fresh run)
     actions.append(button("Edit", () => openDialog(t), "Change this task's prompt and settings"));
+  }
+  if (["done", "failed", "stopped"].includes(t.state) && t.conversation && (t.research_model || t.resume)) {
+    actions.append(button("Pick up", () => openPickup(t), "Carry on from its research: no new research, from the story you pick"));
   }
   if (["done", "failed", "stopped"].includes(t.state) && t.conversation) {
     actions.append(button("Run again", async () => {
@@ -457,5 +468,138 @@ $("task-remove").addEventListener("click", async () => {
     return formError(err.message);
   }
   closeDialog();
+  await refresh();
+});
+
+// ---------- Pick up: carry on from a finished task's research (its stories), from a story on ----------
+
+let pickingUp = null;
+
+function pickupStory(story, index) {
+  const box = document.createElement("div");
+  box.className = "pickup-story";
+  const head = document.createElement("div");
+  head.className = "pickup-story-head";
+  const num = document.createElement("strong");
+  num.className = "pickup-num";
+  const title = document.createElement("input");
+  title.className = "text-input pickup-title";
+  title.value = story.title || "";
+  title.placeholder = "A short title";
+  const state = document.createElement("span");
+  state.className = "pickup-state muted";
+  state.textContent = { done: "done last time", failed: "failed last time", "out of time": "ran out of time",
+    stopped: "stopped here", working: "stopped here" }[story.state] || "";
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "button small-button";
+  remove.textContent = "Remove";
+  remove.addEventListener("click", () => { box.remove(); numberStories(); });
+  head.append(num, title, state, remove);
+  const detail = document.createElement("textarea");
+  detail.className = "text-input pickup-detail";
+  detail.value = story.detail || "";
+  detail.placeholder = "Do: …\nFiles: …\nDone when: …";
+  detail.rows = 8;
+  box.append(head, detail);
+  return box;
+}
+
+function numberStories() {
+  const boxes = [...$("pickup-stories").children];
+  const select = $("pickup-start");
+  const keep = Number(select.value) || 1;
+  select.innerHTML = "";
+  boxes.forEach((box, k) => {
+    box.querySelector(".pickup-num").textContent = `${k + 1}.`;
+    select.add(new Option(`${k + 1}. ${box.querySelector(".pickup-title").value || "(no title)"}`, k + 1));
+  });
+  select.value = String(Math.min(keep, boxes.length) || 1);
+  if (!pickingUp?.worktreeThere) select.value = "1";
+  select.disabled = !pickingUp?.worktreeThere;
+  showSkipped();
+}
+
+function showSkipped() {   // (the stories before the start count as done: shown faded)
+  const start = Number($("pickup-start").value) || 1;
+  [...$("pickup-stories").children].forEach((box, k) => box.classList.toggle("is-skipped", k + 1 < start));
+}
+$("pickup-start").addEventListener("change", showSkipped);
+$("pickup-stories").addEventListener("input", (event) => {
+  if (event.target.classList.contains("pickup-title")) {
+    const k = [...$("pickup-stories").children].indexOf(event.target.closest(".pickup-story"));
+    const option = $("pickup-start").options[k];
+    if (option) option.textContent = `${k + 1}. ${event.target.value || "(no title)"}`;
+  }
+});
+$("pickup-add").addEventListener("click", () => {
+  $("pickup-stories").append(pickupStory({ title: "", detail: "Do: \nFiles: \nDone when: " }));
+  numberStories();
+});
+
+function pickupThinking(value = "") {
+  const m = models.find((x) => x.id === $("pickup-model").value);
+  const levels = (m?.thinking || []).filter((t) => t.where === "both" || t.where === "advanced");
+  $("pickup-thinking-field").hidden = !levels.length;
+  const select = $("pickup-thinking");
+  select.innerHTML = "";
+  for (const t of levels) select.add(new Option(t.label, t.id));
+  if (levels.some((t) => t.id === value)) select.value = value;
+}
+$("pickup-model").addEventListener("change", () => pickupThinking());
+
+function pickupError(text) {
+  $("pickup-error").textContent = text || "";
+  $("pickup-error").hidden = !text;
+}
+
+async function openPickup(task) {
+  showError("");
+  if (!models.length) await loadModels();
+  let data;
+  try {
+    data = await api(`api/tasks/${task.id}/stories`);
+  } catch (err) {
+    return showError(err.message);
+  }
+  pickingUp = { task, worktreeThere: data.worktree_there };
+  pickupError("");
+  $("pickup-worktree-note").hidden = data.worktree_there;
+  const list = $("pickup-stories");
+  list.innerHTML = "";
+  data.stories.forEach((x, k) => list.append(pickupStory(x, k)));
+  const select = $("pickup-model");
+  select.innerHTML = "";
+  for (const m of models) select.add(new Option(m.name, m.id));
+  select.value = models.some((m) => m.id === task.model) ? task.model : models[0]?.id || "";
+  pickupThinking(task.thinking);
+  $("pickup-limit").value = task.limit_minutes || 20;
+  $("pickup-start").value = "";
+  numberStories();
+  $("pickup-start").value = String(data.worktree_there ? data.start_at : 1);
+  showSkipped();
+  $("pickup-dialog").showModal();
+}
+
+$("pickup-cancel").addEventListener("click", () => { $("pickup-dialog").close(); pickingUp = null; });
+
+$("pickup-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!pickingUp) return;
+  const stories = [...$("pickup-stories").children].map((box) => ({
+    title: box.querySelector(".pickup-title").value.trim(), detail: box.querySelector(".pickup-detail").value.trim(),
+  }));
+  const body = {
+    stories, start_at: Number($("pickup-start").value) || 1, model: $("pickup-model").value,
+    thinking: $("pickup-thinking-field").hidden ? "" : $("pickup-thinking").value,
+    limit_minutes: Math.max(1, Math.min(240, Math.round(Number($("pickup-limit").value) || 20))),
+  };
+  try {
+    await api(`api/tasks/${pickingUp.task.id}/pickup`, "POST", body);
+  } catch (err) {
+    return pickupError(err.message);
+  }
+  $("pickup-dialog").close();
+  pickingUp = null;
   await refresh();
 });
