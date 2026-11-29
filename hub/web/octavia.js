@@ -406,10 +406,12 @@ function listenForCommands() {
 listenForCommands();
 
 // ---- picking her up: double-click her, she looks up at the pointer, reaches and grabs it, and hangs from it, swinging,
-// wherever you move it. Click to let go: she falls to the floor. The Mac app lets clicks through her window everywhere
+// wherever you move it. Click to let go: she falls (going on as your hand was: tossed, she flies) and lands in a
+// crouch. The Mac app lets clicks through her window everywhere
 // but on her: it says where the pointer is (pointer), and this page says when that's on her (over: her pixels) ----
 const NOTICE = 0.9;     // seconds: looking up and reaching, before she's lifted
 const LIFT = 0.35;      // seconds: from standing to hanging from the pointer
+const LAND = 0.35;      // seconds crouched after landing, before she stands up
 const SWING_DAMP = 0.55, SWING_PUSH = 1.0;  // swinging from the pointer: how soon it settles, how hard moving pushes
 let pointer = null;     // {x, y}: px from the window's left and bottom
 let over = false;       // what the Mac app was last told
@@ -449,15 +451,16 @@ function pickUp(now) {
   me.command = null;
   me.pending = null;
   me.target = null;
-  Object.assign(held, { state: "noticing", since: now, angle: 0, spin: 0, px: null, vx: 0 });
+  Object.assign(held, { state: "noticing", since: now, angle: 0, spin: 0, px: null, vx: 0, py: null, vy: 0 });
   her.doActivity("grab");
 }
 
 function letGo() {
-  const at = her.root.position;
-  Object.assign(held, { state: "falling", since: performance.now(), y: at.y - GROUND, vy: 0 });
+  const at = her.root.position, most = 6 * me.scale;  // (a wild fling: no more than 6 m/s)
+  Object.assign(held, { state: "falling", since: performance.now(), y: at.y - GROUND,
+                        fx: Math.max(-most, Math.min(most, held.vx * 0.8)), vy: Math.max(-most, Math.min(most, held.vy * 0.8)) });
   me.x = at.x;
-  her.doActivity(null);
+  her.doActivity("fall", { fast: true });
 }
 
 // her hand (the middle of her fist) in the scene, as she's posed now
@@ -485,6 +488,9 @@ function heldFrame(now, dt) {
     const ax = Math.max(-4000, Math.min(4000, (vx - held.vx) / Math.max(dt, 1e-3)));  // (a sudden stop: not a kick to the sky)
     held.vx = vx;
     held.px = p.x;
+    if (held.py === null) held.py = p.y;
+    held.vy = held.vy + ((p.y - held.py) / Math.max(dt, 1e-3) - held.vy) * Math.min(1, dt * 12);
+    held.py = p.y;
     const L = me.heightPx * 0.85, g = 9.8 * me.scale, tt = now / 1000;
     const breeze = 0.1 * Math.sin(tt * 1.7) + 0.06 * Math.sin(tt * 0.6 + 1);  // never quite still
     held.spin += (-(g / L) * Math.sin(held.angle) - SWING_DAMP * held.spin - SWING_PUSH * ax / L + breeze) * dt;
@@ -509,13 +515,29 @@ function heldFrame(now, dt) {
   if (held.state === "falling") {
     held.vy -= 9.8 * me.scale * dt;
     held.y = Math.max(0, held.y + held.vy * dt);
-    held.angle *= Math.max(0, 1 - dt * 6);
+    me.x += held.fx * dt;
+    if (me.x < margin() || me.x > width - margin()) {  // the screen's edge: bounced back off it
+      me.x = Math.min(Math.max(me.x, margin()), width - margin());
+      held.fx *= -0.4;
+    }
+    held.angle *= Math.max(0, 1 - dt * 4);  // righting herself as she falls
     her.root.rotation.z = held.angle;
     her.root.position.set(me.x, GROUND + held.y + her.lift * me.scale, 0);
-    if (held.y <= 0) {  // landed: on her own again
-      held.state = null;
+    if (held.y <= 0) {  // landed: in a crouch, as deep as she fell far (and her shadow under her again)
+      const hard = Math.min(1, -held.vy / (6 * me.scale));
+      Object.assign(held, { state: "landing", since: now, angle: 0 });
+      her.doActivity("land", { fast: true });
+      her.activity.rate = 16;                // down at once
+      her.activity.target = 0.35 + 0.65 * hard;
       her.root.rotation.z = 0;
-      me.x = Math.min(Math.max(me.x, margin()), width - margin());
+    }
+  }
+  if (held.state === "landing") {
+    her.root.position.set(me.x, GROUND + her.lift * me.scale, 0);
+    const since = (now - held.since) / 1000;
+    if (since > LAND && her.doing === "land") her.doActivity(null);  // and up again
+    if (since > LAND + 0.6) {  // on her own again
+      held.state = null;
       me.nextWalk = soon();
       localStorage.setItem("octavia-x", String(Math.round(me.x)));
     }

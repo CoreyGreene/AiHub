@@ -77,6 +77,12 @@ const HANG = { RightArm: [-0.06, 1, 0.04], RightForeArm: [-0.03, 1, 0.02], Right
                Spine2: [-3, 0, 3], Neck: [-6, 0, 0], Head: [-16, -6, -4],
                UpLegs: [0.04, -1, 0.12], Legs: [0.01, -1, -0.14], Feet: [0, -0.8, 0.6] };
 
+// let go: falling, arms flung up and out, knees a little bent, looking down; landing, a crouch with her arms out
+const FALL = { Arms: [0.75, 0.5, 0.25], ForeArms: [0.45, 0.85, 0.2], fingers: 0.1, Head: [16, 0, 0], Spine2: [4, 0, 0],
+               UpLegs: [0.08, -0.95, 0.3], Legs: [0.02, -0.92, -0.38], Feet: [0, -0.7, 0.7] };
+const LAND = { UpLegs: [0.16, -0.42, 0.9], Legs: [0.04, -0.95, -0.3], Feet: "flat", Hips: [32, 0, 0], Spine: [10, 0, 0],
+               Spine1: [4, 0, 0], Head: [-14, 0, 0], Arms: [0.55, -0.45, 0.7], ForeArms: [0.3, -0.15, 0.94], fingers: 0.2 };
+
 export const MOVES = [
   { name: "sit", title: "Sit on the floor", seconds: [30, 60], chance: 1,
     about: "Leans back on her hands, legs out, looking about. On her own, now and then.",
@@ -138,6 +144,16 @@ export const MOVES = [
     sway: [{ bone: "LeftUpLeg", bend: 9, speed: 0.6 }, { bone: "RightUpLeg", bend: 9, speed: 0.6, phase: 0.45 },
            { bone: "LeftLeg", bend: 10, speed: 0.6, phase: 0.15 }, { bone: "RightLeg", bend: 10, speed: 0.6, phase: 0.6 },
            { bone: "Head", turn: 12, speed: 0.15 }] },
+
+  { name: "fall", title: "Fall", chance: 0, seconds: [3, 3],
+    about: "Falls, arms flung up. Only when you let go of her.",
+    keys: [{ t: 0, pose: FALL }],
+    sway: [{ bone: "LeftArm", bend: 18, speed: 2.4 }, { bone: "RightArm", bend: 18, speed: 2.4, phase: 0.5 },
+           { bone: "LeftUpLeg", bend: 10, speed: 1.8, phase: 0.2 }, { bone: "RightUpLeg", bend: 10, speed: 1.8, phase: 0.7 }] },
+
+  { name: "land", title: "Land", chance: 0, seconds: [1, 1],
+    about: "Lands in a crouch, arms out, and stands up. Only after a fall.",
+    keys: [{ t: 0, pose: LAND }] },
 
   { name: "empty_trash", title: "Empty the Trash", needs: "trash", chance: 0, seconds: [8.4, 8.4], emptiesTrashAt: 5,
     about: "Rummages in the Trash, pulls out a can and drops it, empties the Trash and dusts off her hands. Only when "
