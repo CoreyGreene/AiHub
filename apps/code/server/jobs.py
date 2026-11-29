@@ -883,7 +883,8 @@ def _split(job_id, job, instructions, definitions, state, has_editor, question) 
             with _lock:
                 job["steps"].append({"tool": "budget", "arguments": {}, "ok": True,
                                      "summary": f"story {n}'s thinking: {sized}"})
-        _say(job_id, f"\n\n---\n**Story {n} of {len(stories)}:** {story['title']}\n\n")
+        _say(job_id, f"\n\n---\n**Story {n} of {len(stories)}:** {story['title']}\n\n"
+                     + (f"*Thinking budget: {sized}*\n\n" if sized else ""))
         before = len(job["answer"])
         head = finder.head_start(work, story["title"] + "\n" + story["detail"])
         if n == start and resume.get("before"):   # (picked up at a story that went wrong last time)
