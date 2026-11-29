@@ -67,6 +67,16 @@ const HOLDING = { RightFingers: 0.55 };
 const DUST ={ Arms: [0.12, -0.85, 0.5], ForeArms: [-0.55, 0.05, 0.85], fingers: 0.05, Head: [8, 0, 0] };
 const WHY = { Arms: [0.8, 0.12, 0.32], ForeArms: [0.55, 0.8, 0.3], fingers: 0.05, Spine2: [-5, 0, 0], Head: [-4, 0, 9] };
 
+// picked up (double-click her): she looks up at the pointer, reaches for it and grabs it; then hangs from it by her
+// right hand, her legs dangling and swinging (where she is then, and how she swings, is octavia.js's: these are poses)
+const LOOK_UP = { Neck: [-10, 0, 0], Head: [-28, 0, 0], Spine2: [-4, 0, 0] };
+const REACH = { ...LOOK_UP, RightArm: [-0.1, 1, 0.15], RightForeArm: [-0.05, 1, 0.1], RightHand: [0, 1, 0.1],
+                RightFingers: 0.1, LeftArm: [0.25, -0.95, 0.1], LeftForeArm: [0.1, -0.9, 0.3] };
+const HANG = { RightArm: [-0.06, 1, 0.04], RightForeArm: [-0.03, 1, 0.02], RightHand: [0, 1, 0.08], RightFingers: 0.8,
+               LeftArm: [0.3, -0.95, 0.05], LeftForeArm: [0.15, -0.95, 0.25], LeftFingers: 0.35,
+               Spine2: [-3, 0, 3], Neck: [-6, 0, 0], Head: [-16, -6, -4],
+               UpLegs: [0.04, -1, 0.12], Legs: [0.01, -1, -0.14], Feet: [0, -0.8, 0.6] };
+
 export const MOVES = [
   { name: "sit", title: "Sit on the floor", seconds: [30, 60], chance: 1,
     about: "Leans back on her hands, legs out, looking about. On her own, now and then.",
@@ -117,6 +127,17 @@ export const MOVES = [
     // a quarter turn later (her body keeps still, so the hand on top stays put)
     sway: [{ bone: "LeftArm", bend: 9, speed: 0.9 }, { bone: "LeftForeArm", bend: 16, speed: 0.9, phase: 0.25 },
            { bone: "Head", tilt: 4, speed: 0.45 }] },
+
+  { name: "grab", title: "Grab the pointer", chance: 0, seconds: [1, 1],
+    about: "Looks up at the pointer, reaches for it and grabs it. Only when you double-click her.",
+    keys: [{ t: 0.3, pose: LOOK_UP }, { t: 0.65, pose: REACH }, { t: 0.85, pose: { ...REACH, RightFingers: 0.8 } }] },
+
+  { name: "hang", title: "Hang from the pointer", chance: 0, seconds: [60, 60],
+    about: "Hangs from the pointer by one hand, legs dangling, while you carry her. Only when you've picked her up.",
+    keys: [{ t: 0, pose: HANG }],
+    sway: [{ bone: "LeftUpLeg", bend: 9, speed: 0.6 }, { bone: "RightUpLeg", bend: 9, speed: 0.6, phase: 0.45 },
+           { bone: "LeftLeg", bend: 10, speed: 0.6, phase: 0.15 }, { bone: "RightLeg", bend: 10, speed: 0.6, phase: 0.6 },
+           { bone: "Head", turn: 12, speed: 0.15 }] },
 
   { name: "empty_trash", title: "Empty the Trash", needs: "trash", chance: 0, seconds: [8.4, 8.4], emptiesTrashAt: 5,
     about: "Rummages in the Trash, pulls out a can and drops it, empties the Trash and dusts off her hands. Only when "

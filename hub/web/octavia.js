@@ -14,6 +14,9 @@
 // On her own, now and then, instead of a walk she does something (avatar/activities.js): sits on the floor, reads,
 // stretches, turns to look away; and on the screen with the Dock, polishes a Dock icon or looks in the Trash (the
 // Mac app says where they are: setDock). Talking to her stops it at once: she stands and turns to you.
+//
+// Double-click her and she reaches up and grabs the pointer: she hangs from it, swinging, as you move it; click to
+// let go and she falls to the floor. Her window covers the screen; the Mac app lets clicks through but on her.
 
 import * as THREE from "three";
 import { Character, surroundings } from "./avatar/character.js";
@@ -301,7 +304,7 @@ function twinkle(now) {
 
 // ---- told where to go ----
 function go(place) {
-  if (!her || me.command === "arriving" || me.command === "crossing") return;
+  if (!her || held.state || me.command === "arriving" || me.command === "crossing") return;
   if (me.command === "to_activity") { me.command = null; me.pending = null; reportPlayed(false); }  // was on her way to do one
   stayHere();
   const now = performance.now();
@@ -359,6 +362,7 @@ function reportPlayed(done) {
 
 function doMove(name, move, target = "", playId = "") {
   if (!her || me.command === "arriving" || me.command === "crossing") return;
+  if (held.state) { me.playId = playId; return reportPlayed(false); }  // she's being carried: not now
   if (me.command === "leave") { me.command = null; stayHere(); }
   if (her.doing || me.command === "to_activity") finish(performance.now(), { fast: true });  // ends one asked before
   me.playId = playId;
@@ -401,6 +405,132 @@ function listenForCommands() {
 }
 listenForCommands();
 
+// ---- picking her up: double-click her, she looks up at the pointer, reaches and grabs it, and hangs from it, swinging,
+// wherever you move it. Click to let go: she falls to the floor. The Mac app lets clicks through her window everywhere
+// but on her: it says where the pointer is (pointer), and this page says when that's on her (over: her pixels) ----
+const NOTICE = 0.9;     // seconds: looking up and reaching, before she's lifted
+const LIFT = 0.35;      // seconds: from standing to hanging from the pointer
+const SWING_DAMP = 0.55, SWING_PUSH = 1.0;  // swinging from the pointer: how soon it settles, how hard moving pushes
+let pointer = null;     // {x, y}: px from the window's left and bottom
+let over = false;       // what the Mac app was last told
+let onHerNow = false;   // the pointer was on her in the last frame drawn
+const held = { state: null, since: 0, angle: 0, spin: 0, px: null, vx: 0, y: 0, vy: 0 };
+const gl = renderer.getContext(), pixel = new Uint8Array(4);
+
+addEventListener("mousemove", (e) => { pointer = { x: e.clientX, y: height - e.clientY }; });
+addEventListener("dblclick", (e) => {
+  if (her && !held.state && onHerNow) pickUp(performance.now());  // (her pixels can only be read as she's drawn)
+});
+addEventListener("mousedown", () => { if (held.state === "carried") letGo(); });
+
+// is she drawn there (her own pixels, not her shadow)? Read back from the frame just drawn (only then: it's cleared after)
+function onHer(at) {
+  if (!at || at.x < 0 || at.y < 0 || at.x >= width || at.y >= height) return false;
+  const r = devicePixelRatio;
+  gl.readPixels(Math.floor(at.x * r), Math.floor(at.y * r), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+  return pixel[3] > 150;
+}
+
+// after each frame: tell the Mac app whether her window should take clicks (only on her, or while she holds on)
+function hitTest() {
+  const near = pointer && Math.abs(pointer.x - me.x) < me.heightPx && pointer.y < GROUND + me.heightPx * 1.3;
+  onHerNow = !!near && onHer(pointer);
+  const want = !!held.state || onHerNow;
+  if (want !== over) {
+    over = want;
+    app()?.postMessage({ over });
+  }
+}
+
+function pickUp(now) {
+  if (me.command === "arriving" || me.command === "crossing") return;
+  if (me.command === "leave") stayHere();
+  if (her.doing || me.command === "to_activity") finish(now, { fast: true });
+  me.command = null;
+  me.pending = null;
+  me.target = null;
+  Object.assign(held, { state: "noticing", since: now, angle: 0, spin: 0, px: null, vx: 0 });
+  her.doActivity("grab");
+}
+
+function letGo() {
+  const at = her.root.position;
+  Object.assign(held, { state: "falling", since: performance.now(), y: at.y - GROUND, vy: 0 });
+  me.x = at.x;
+  her.doActivity(null);
+}
+
+// her hand (the middle of her fist) in the scene, as she's posed now
+function handAt() {
+  const b = her.activities.bones.RightHandMiddle1 || her.activities.bones.RightHand;
+  her.root.updateMatrixWorld(true);
+  return b.getWorldPosition(new THREE.Vector3());
+}
+
+function heldFrame(now, dt) {
+  const t = (now - held.since) / 1000, speaking = talk.state === "speaking";
+  if (held.state === "noticing" && t > NOTICE) Object.assign(held, { state: "lifting", since: now }), her.doActivity("hang");
+  if (held.state === "lifting" && t > LIFT) held.state = "carried";
+  me.facing += (0 - me.facing) * Math.min(1, dt * 8);  // to face you
+  her.update(dt, now / 1000, { speaking, voice: talk.level });
+  const stand = new THREE.Vector3(me.x, GROUND + her.lift * me.scale, 0);
+  her.root.rotation.set(0, me.facing, 0);
+  her.root.position.copy(stand);
+
+  if (held.state === "lifting" || held.state === "carried") {
+    // swinging: a pendulum from her hand, pushed by how the pointer speeds up and slows down across
+    const p = pointer || { x: me.x, y: GROUND + me.heightPx };
+    if (held.px === null) held.px = p.x;
+    const vx = held.vx + ((p.x - held.px) / Math.max(dt, 1e-3) - held.vx) * Math.min(1, dt * 12);
+    const ax = Math.max(-4000, Math.min(4000, (vx - held.vx) / Math.max(dt, 1e-3)));  // (a sudden stop: not a kick to the sky)
+    held.vx = vx;
+    held.px = p.x;
+    const L = me.heightPx * 0.85, g = 9.8 * me.scale, tt = now / 1000;
+    const breeze = 0.1 * Math.sin(tt * 1.7) + 0.06 * Math.sin(tt * 0.6 + 1);  // never quite still
+    held.spin += (-(g / L) * Math.sin(held.angle) - SWING_DAMP * held.spin - SWING_PUSH * ax / L + breeze) * dt;
+    held.angle = Math.max(-1.45, Math.min(1.45, held.angle + held.spin * dt));
+    // turning a little on her arm, as on a rope, and her legs trailing the swing (knees bending with it)
+    her.root.rotation.set(0, me.facing + 0.35 * Math.sin(tt * 0.45) + 0.15 * held.spin, held.angle);
+    const lag = Math.max(-1, Math.min(1, held.spin / 3)), A = her.activities;
+    for (const [bone, tilt, bend] of [["LeftUpLeg", -16, 8], ["RightUpLeg", -16, 8], ["LeftLeg", -10, -22], ["RightLeg", -10, -22],
+                                      ["Spine1", 4, 0], ["Head", -6, 0]]) {
+      const b = A.bones[bone];
+      if (b) b.quaternion.multiply(A.turnOf(bone, [bend * Math.abs(lag), 0, tilt * lag]));
+    }
+    // where she hangs: her hand on the pointer (moved from where she stood, as she's lifted)
+    her.root.position.add(new THREE.Vector3(p.x, p.y, 0).sub(handAt()));
+    her.root.position.y = Math.max(her.root.position.y, GROUND);  // the pointer low down: she's on tiptoe, not underground
+    if (held.state === "lifting") {
+      const u = smoothstep(t / LIFT);
+      her.root.position.lerpVectors(stand, her.root.position.clone(), u);
+      her.root.rotation.z *= u;
+    }
+  }
+  if (held.state === "falling") {
+    held.vy -= 9.8 * me.scale * dt;
+    held.y = Math.max(0, held.y + held.vy * dt);
+    held.angle *= Math.max(0, 1 - dt * 6);
+    her.root.rotation.z = held.angle;
+    her.root.position.set(me.x, GROUND + held.y + her.lift * me.scale, 0);
+    if (held.y <= 0) {  // landed: on her own again
+      held.state = null;
+      her.root.rotation.z = 0;
+      me.x = Math.min(Math.max(me.x, margin()), width - margin());
+      me.nextWalk = soon();
+      localStorage.setItem("octavia-x", String(Math.round(me.x)));
+    }
+  }
+  const up = Math.max(0, her.root.position.y - GROUND);  // her shadow, fainter the higher she is
+  ground.position.set(her.root.position.x, GROUND + 1, -500);
+  ground.material.opacity = Math.max(0, 1 - up / (me.heightPx * 1.5));
+  twinkle(now);
+  placeLid();
+  renderer.render(scene, camera);
+  hitTest();
+}
+
+const smoothstep = (u) => (u = Math.max(0, Math.min(1, u)), u * u * (3 - 2 * u));
+
 // ---- every frame ----
 let last = performance.now(), drawn = 0;
 
@@ -413,6 +543,7 @@ function tick(now) {
 function frame(now) {
   const dt = Math.max(0, Math.min(0.1, (now - last) / 1000));
   last = drawn = now;
+  if (held.state) return heldFrame(now, dt);
   const attention = ATTENTION.has(talk.state) || now - calmSince < 4000;
 
   // you spoke to her: whatever she was doing on her own, she stops at once (stands, turns to you)
@@ -492,7 +623,9 @@ function frame(now) {
   her.root.scale.x = (me.mirrored ? -1 : 1) * me.scale;
   placeLid();
   ground.position.set(me.x, GROUND + 1, -500);
+  ground.material.opacity = 1;
   renderer.render(scene, camera);
+  hitTest();
 }
 
 // ---- changes from the AI Assistant page (or the Mac app's menu): checked every few seconds ----
@@ -593,6 +726,8 @@ window.octavia = {
     me.command = "enter";
     if (her) her.walkWeight = 1;  // already walking as she comes in
   },
+  // the Mac app: where the pointer is (points from her window's left and bottom), when it moves
+  pointer(x, y) { pointer = { x, y }; },
   go,
   doMove,
   setLively(value) {

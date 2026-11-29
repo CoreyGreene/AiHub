@@ -1,6 +1,8 @@
-// Octavia on the desktop: a see-through window along the very bottom of a screen (the main one, until she's sent to
-// another), in front of other windows and the Dock, showing the hub's octavia.html (her 3D model, walking about,
-// reacting to Talk). Clicks pass through it everywhere. It isn't shown over apps in full screen.
+// Octavia on the desktop: a see-through window over a whole screen (the main one, until she's sent to another), in
+// front of other windows and the Dock, showing the hub's octavia.html (her 3D model, walking about, reacting to Talk).
+// Clicks pass through it everywhere but on her: the app tells her page where the pointer is, and her page says when
+// it's on her ({over}), or that she's holding it (picked up: {over: true} till she lets go). It isn't shown over apps
+// in full screen.
 //
 // Going to the other monitor: as she sets off, her page says {prepare: side}, and a second window (her page again,
 // told to wait off its edge: ?arrive=) opens on the screen on that side. Once it's ready, her page tells it where she
@@ -56,6 +58,8 @@ final class OctaviaWindow: NSObject, WKNavigationDelegate, WKScriptMessageHandle
             self?.place()
             self?.tellScreens()
         }
+        // where the pointer is, for her page (to know when it's on her: then her window takes the click)
+        Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.tellPointer() }
         // the Dock's icons move as apps open and close: tell her page where they are now and then, and just after an
         // app opens or quits (once the Dock has slid its icons over)
         Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.tellDock() }
@@ -76,7 +80,7 @@ final class OctaviaWindow: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         let config = WKWebViewConfiguration()
         config.mediaTypesRequiringUserActionForPlayback = []
         config.userContentController = WKUserContentController()
-        let web = WKWebView(frame: .zero, configuration: config)
+        let web = OctaviaWebView(frame: .zero, configuration: config)
         web.setValue(false, forKey: "drawsBackground")  // see-through: only she shows
         web.underPageBackgroundColor = .clear
         let window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
@@ -226,7 +230,12 @@ final class OctaviaWindow: NSObject, WKNavigationDelegate, WKScriptMessageHandle
             dropIncoming()
             return
         }
+        if let over = body["over"] as? Bool {  // the pointer is on her (or she's holding it): her window takes clicks
+            window.ignoresMouseEvents = !over
+            return
+        }
         if body["hello"] != nil {
+            window.ignoresMouseEvents = true  // (a page that reloaded while she held the pointer)
             tellScreens()
             tellDock()
             return
@@ -298,16 +307,25 @@ final class OctaviaWindow: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         incoming.web.load(URLRequest(url: URL(string: "about:blank")!))
     }
 
-    /// The bottom strip of her screen, tall enough for her and a little more.
+    /// Where the pointer is, in her window (points: x from its left, y up from its bottom), when it has moved.
+    private var pointerWas = CGPoint(x: -1, y: -1)
+    private func tellPointer() {
+        guard window.isVisible else { return }
+        let at = NSEvent.mouseLocation
+        guard at != pointerWas else { return }
+        pointerWas = at
+        let f = window.frame
+        web.evaluateJavaScript("window.octavia && octavia.pointer(\(at.x - f.minX), \(at.y - f.minY))")
+    }
+
+    /// Her whole screen.
     private func place() {
         guard let screen else { return }
         Self.place(window, on: screen)
     }
 
     private static func place(_ window: NSWindow, on screen: NSScreen) {
-        let height: CGFloat = 320
-        window.setFrame(NSRect(x: screen.frame.minX, y: screen.frame.minY, width: screen.frame.width, height: height),
-                        display: true)
+        window.setFrame(screen.frame, display: true)
     }
 
     /// Show her (if she's wanted): once the hub is running.
@@ -346,4 +364,9 @@ final class OctaviaWindow: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         web.load(URLRequest(url: URL(string: "about:blank")!))
         loaded = false
     }
+}
+
+/// Her page's view: takes a click at once, without the app being in front first (a double-click on her).
+final class OctaviaWebView: WKWebView {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
