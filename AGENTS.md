@@ -6,7 +6,8 @@ A short guide for AI coding helpers (and people) working on AiHub.
 
 One website for all the local AI tools, built for one person, used from a Mac or a phone. The front page has a
 tile per tool; opening a tile starts that tool (if it isn't running) and shows its own pages, unchanged. A bar at
-the top of every page shows which tools are running, how much memory each uses, and a Stop button. No login.
+the top of every page shows all the memory AI Hub uses (the one place it's shown: a tool's own page doesn't); tapping it
+lists each tool's programs and memory, with a Stop button. No login.
 
 | Tool | Folder | What it does |
 |---|---|---|

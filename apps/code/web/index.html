@@ -46,7 +46,7 @@
         <label class="switch-row advanced-only" id="split-field">
           <span>
             <strong>Split research and work</strong>
-            <span class="muted small">A research model reads the project and writes up to 10 stories; the model above does them in order. One that fails stops the run.</span>
+            <span class="muted small">A research model reads the project and writes a few stories; the model above does them in order. One that runs out of time stops the run.</span>
           </span>
           <input id="split" type="checkbox" role="switch">
         </label>
@@ -191,6 +191,7 @@
         <div class="result-head">
           <a href="#tasks" class="button small-button watch-only">← Task queue</a>
           <h2 id="result-title">Answer</h2>
+          <button id="form-toggle" type="button" class="button small-button" aria-controls="ask-form" hidden>Hide settings</button>
           <button id="stop-button" type="button" class="button small-button" hidden>Stop</button>
         </div>
         <p id="result-id" hidden></p>
@@ -453,7 +454,7 @@
         <select id="task-model" class="text-input"></select>
       </label>
       <label class="switch-row">
-        <span><strong>Split research and work</strong><span class="muted small">A research model writes up to 10 stories; the model above does them in order.</span></span>
+        <span><strong>Split research and work</strong><span class="muted small">A research model writes a few stories; the model above does them in order.</span></span>
         <input id="task-split" type="checkbox" role="switch">
       </label>
       <div class="split-models" id="task-split-models" hidden>

@@ -1,5 +1,5 @@
-// The hub's bar, added to the top of every page (the tile page and each tool's).
-// Shows which tools are running and how much memory each uses, with a Stop button.
+// The hub's bar, added to the top of every page (the tile page and each tool's): all the memory AI Hub is using, in one
+// place. Tap it for what's taking it, program by program, with a Stop for each tool.
 // Self-contained: its own styles, all names start with "aihub-" so they can't clash.
 
 (() => {
@@ -13,60 +13,95 @@
       font: 14px/1.3 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: #ececf1; }
     #aihub-bar a.aihub-home { color: #ececf1; text-decoration: none; font-weight: 700;
       padding: 6px 10px; border-radius: 10px; background: #20202a; border: 1px solid #34343f; }
-    .aihub-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 4px 3px 10px;
-      border-radius: 999px; background: #20202a; border: 1px solid #34343f; white-space: nowrap; }
-    .aihub-chip.aihub-here { border-color: #7c6cff; }
-    .aihub-chip .aihub-dot { width: 8px; height: 8px; border-radius: 50%; background: #3ecf8e; }
-    .aihub-chip.aihub-starting .aihub-dot { background: #f5b942; }
-    .aihub-chip a { color: inherit; text-decoration: none; }
-    .aihub-mem { color: #9a9aa8; }
-    .aihub-stop { font: inherit; font-size: 13px; color: #ececf1; background: #34343f; border: 0;
-      border-radius: 999px; padding: 4px 10px; min-height: 28px; cursor: pointer; }
+    #aihub-mem { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; font: inherit; color: #ececf1;
+      background: #20202a; border: 1px solid #34343f; border-radius: 10px; padding: 6px 10px; min-height: 36px;
+      cursor: pointer; white-space: nowrap; }
+    #aihub-mem[aria-expanded="true"] { border-color: #7c6cff; }
+    .aihub-starting { color: #f5b942; }
+    #aihub-list { flex-basis: 100%; display: grid; gap: 2px; padding: 8px 12px; border: 1px solid #34343f;
+      border-radius: 12px; background: #20202a; max-height: 70vh; overflow-y: auto; }
+    #aihub-list[hidden] { display: none; }
+    .aihub-row { display: flex; align-items: center; gap: 10px; min-height: 30px; }
+    .aihub-row > :first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; color: inherit; text-decoration: none; }
+    .aihub-gb { font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .aihub-tool { font-weight: 700; min-height: 36px; }
+    .aihub-here > :first-child { color: #a99fff; }
+    .aihub-part { color: #9a9aa8; padding-left: 14px; font-size: 13px; }
+    .aihub-slot { flex: none; width: 74px; display: flex; justify-content: flex-end; }
+    .aihub-stop { font: 13px/1 system-ui, -apple-system, sans-serif; color: #ececf1; background: #34343f; border: 0;
+      border-radius: 999px; padding: 4px 10px; min-height: 30px; cursor: pointer; white-space: nowrap; }
     .aihub-stop.aihub-sure { background: #d9534f; }
-    .aihub-mac { margin-left: auto; color: #9a9aa8; font-size: 13px; white-space: nowrap; }
-    .aihub-none { color: #9a9aa8; }
+    .aihub-sum { border-top: 1px solid #34343f; margin-top: 4px; padding-top: 4px; }
   `;
   const bar = document.createElement("div");
   bar.id = "aihub-bar";
   document.head.append(css);
   document.body.prepend(bar);
 
-  const IN_USE = 1e9; // bytes: more than this means a model is loaded
   // GB as Activity Monitor counts them (1 GB = 2^30 bytes), so a 128 GB Mac shows 128, not 137
   const GB = 2 ** 30;
-  const gb = (bytes) => (bytes / GB >= 10 ? (bytes / GB).toFixed(0) : (bytes / GB).toFixed(1)) + " GB";
+  const gb = (bytes) => bytes / GB >= 10 ? `${(bytes / GB).toFixed(0)} GB`
+    : bytes / GB >= 0.95 ? `${(bytes / GB).toFixed(1)} GB` : `${Math.round(bytes / 2 ** 20)} MB`;
   const make = (tag, cls, text) => {
     const e = document.createElement(tag);
     if (cls) e.className = cls;
     if (text) e.textContent = text;
     return e;
   };
+  const write = (el, text) => { if (el.textContent !== text) el.textContent = text; };
 
   // The bar's parts are made once and then only their words change, so a tap
   // never lands on a button that was just replaced.
   const home = make("a", "aihub-home", "⌂ AI Hub");
   home.href = "/";
-  const none = make("span", "aihub-none", "Nothing running");
-  const mac = make("span", "aihub-mac");
-  const chips = new Map(); // tool id -> {el, mem}
+  const button = make("button", "", "Memory");
+  button.id = "aihub-mem";
+  button.type = "button";
+  button.setAttribute("aria-expanded", "false");
+  button.setAttribute("aria-controls", "aihub-list");
+  const starting = make("span", "aihub-starting");
+  const total = make("span");
+  const arrow = make("span", "", "▾");
+  arrow.setAttribute("aria-hidden", "true");
+  button.replaceChildren(starting, total, arrow);
+  const list = make("div");
+  list.id = "aihub-list";
+  list.hidden = true;
+  button.addEventListener("click", () => {
+    list.hidden = !list.hidden;
+    arrow.textContent = list.hidden ? "▾" : "▴";
+    button.setAttribute("aria-expanded", String(!list.hidden));
+  });
+  bar.append(home, button, list);
 
-  function chip(tool) {
-    const el = make("span", "aihub-chip");
-    const name = make("a", "", tool.name);
-    name.href = `/${tool.id}/`;
-    const mem = make("span", "aihub-mem");
+  const row = (cls, name, href) => {
+    const el = make("div", `aihub-row ${cls}`);
+    const label = make(href ? "a" : "span", "", name);
+    if (href) label.href = href;
+    const size = make("span", "aihub-gb");
+    const slot = make("span", "aihub-slot");
+    el.append(label, size, slot);
+    return { el, label, size, slot };
+  };
+
+  const rows = new Map(); // tool id -> its row and its parts' rows
+  function toolRows(tool) {
+    const box = make("div");
+    const head = row("aihub-tool" + (tool.id === here ? " aihub-here" : ""), tool.name, `/${tool.id}/`);
     const stop = make("button", "aihub-stop", "Stop");
     stop.type = "button";
     let sure = null; // a first tap asks "Stop it?"; it resets after a few seconds
+    const calm = () => {
+      clearTimeout(sure);
+      sure = null;
+      stop.textContent = "Stop";
+      stop.classList.remove("aihub-sure");
+    };
     stop.addEventListener("click", async () => {
       if (!sure) {
         stop.textContent = "Stop it?";
         stop.classList.add("aihub-sure");
-        sure = setTimeout(() => {
-          sure = null;
-          stop.textContent = "Stop";
-          stop.classList.remove("aihub-sure");
-        }, 5000);
+        sure = setTimeout(calm, 5000);
         return;
       }
       clearTimeout(sure);
@@ -76,8 +111,49 @@
       if (tool.id === here) location.href = "/";
       else load();
     });
-    el.append(make("span", "aihub-dot"), name, mem, stop);
-    return { el, mem };
+    head.slot.append(stop);
+    const parts = make("div");
+    box.append(head.el, parts);
+    return { box, head, parts };
+  }
+
+  const hubRow = row("aihub-tool", "AI Hub itself");
+  const sumRow = row("aihub-tool aihub-sum", "AI Hub in all");
+  const macRow = row("aihub-part", "The whole Mac, everything open");
+
+  function show(data) {
+    const live = data.apps.filter((t) => t.state === "starting" || t.state === "running").sort((a, b) => b.memory - a.memory);
+    // (a hub from before it counted program by program: the tools' own totals)
+    const all = data.total ?? live.reduce((sum, t) => sum + t.memory, 0);
+    write(total, `Memory: ${gb(all)}`);
+    const opening = live.filter((t) => t.state === "starting");
+    write(starting, opening.length ? `${opening[0].name} is starting…` : "");
+    starting.hidden = !opening.length;
+    for (const id of rows.keys()) if (!live.some((t) => t.id === id)) rows.delete(id);
+    const wanted = [];
+    for (const tool of live) {
+      if (!rows.has(tool.id)) rows.set(tool.id, toolRows(tool));
+      const r = rows.get(tool.id);
+      write(r.head.size, tool.state === "running" ? gb(tool.memory) : "starting…");
+      // one part with the tool's whole size says nothing new
+      const parts = (tool.parts || []).length > 1 || (tool.parts || []).some((p) => p.memory >= GB) ? tool.parts : [];
+      while (r.parts.children.length > parts.length) r.parts.lastChild.remove();
+      parts.forEach((p, i) => {
+        const el = r.parts.children[i] || r.parts.appendChild(row("aihub-part", "").el);
+        write(el.children[0], p.name);
+        write(el.children[1], gb(p.memory));
+      });
+      wanted.push(r.box);
+    }
+    if (data.hub != null) {
+      write(hubRow.size, gb(data.hub));
+      wanted.push(hubRow.el);
+    }
+    write(sumRow.size, gb(all));
+    write(macRow.size, `${gb(data.mac.used)} of ${gb(data.mac.total)}`);
+    wanted.push(sumRow.el, macRow.el);
+    // Only re-order when something came or went (moving a node keeps it).
+    if (wanted.some((el, i) => list.children[i] !== el) || list.children.length !== wanted.length) list.replaceChildren(...wanted);
   }
 
   let timer = null;
@@ -85,27 +161,7 @@
     clearTimeout(timer);
     try {
       const data = await (await fetch("/hub/api/status", { cache: "no-store" })).json();
-      // A tool counts as running when it holds a model (or is starting). Its page
-      // alone is a small program (well under 1 GB) and isn't worth a chip.
-      const live = data.apps.filter((t) => t.state === "starting" || (t.state === "running" && t.memory >= IN_USE));
-      for (const id of chips.keys()) {
-        if (!live.some((t) => t.id === id)) { chips.get(id).el.remove(); chips.delete(id); }
-      }
-      const parts = [home];
-      for (const tool of live) {
-        if (!chips.has(tool.id)) chips.set(tool.id, chip(tool));
-        const c = chips.get(tool.id);
-        c.el.className = `aihub-chip aihub-${tool.state}` + (tool.id === here ? " aihub-here" : "");
-        c.mem.textContent = tool.state === "running" ? gb(tool.memory) : "starting…";
-        parts.push(c.el);
-      }
-      if (!live.length) parts.push(none);
-      mac.textContent = `Mac: ${gb(data.mac.used)} of ${gb(data.mac.total)}`;
-      parts.push(mac);
-      // Only re-order when something came or went (moving a node keeps it).
-      if (parts.some((part, i) => bar.children[i] !== part) || bar.children.length !== parts.length) {
-        bar.replaceChildren(...parts);
-      }
+      show(data);
       window.dispatchEvent(new CustomEvent("aihub-status", { detail: data }));
     } catch { /* the hub is restarting; try again shortly */ }
     timer = setTimeout(load, 3000);

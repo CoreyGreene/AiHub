@@ -160,19 +160,25 @@ def _signal(pid: int, sig: int) -> None:
 
 # ---- memory -------------------------------------------------------------------
 
-def _children() -> dict[int, list[int]]:
-    out = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True).stdout
-    kids: dict[int, list[int]] = {}
+def _programs() -> dict[int, tuple[int, str]]:
+    """Every program on the computer: pid -> (its parent's pid, its command line)."""
+    out = subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,command="], capture_output=True, text=True,
+                         errors="replace").stdout
+    found = {}
     for line in out.splitlines():
-        pid, ppid = (int(x) for x in line.split())
-        kids.setdefault(ppid, []).append(pid)
-    return kids
+        parts = line.split(None, 2)
+        if len(parts) >= 2:
+            found[int(parts[0])] = (int(parts[1]), parts[2] if len(parts) > 2 else "")
+    return found
 
 
-def _tree(root: int | None) -> list[int]:
+def _tree(root: int | None, programs: dict | None = None) -> list[int]:
     if not root:
         return []
-    kids, todo, seen = _children(), [root], []
+    kids: dict[int, list[int]] = {}
+    for pid, (ppid, _command) in (programs if programs is not None else _programs()).items():
+        kids.setdefault(ppid, []).append(pid)
+    todo, seen = [root], []
     while todo:
         pid = todo.pop()
         seen.append(pid)
@@ -210,11 +216,43 @@ def _footprint(pid: int) -> int:
         return 0
 
 
-def memory(app: dict) -> int:
+SMALL = 256 * 2**20  # a program under this is added to its tool's "pages and small programs"
+
+
+def _program_name(command: str, tool: str) -> str:
+    """What a big program of a tool's is called: its model (--model's last folder), else the tool."""
+    words = command.split()
+    for flag, value in zip(words, words[1:]):
+        if flag == "--model":
+            return value.rstrip("/").rsplit("/", 1)[-1]
+    return tool
+
+
+def _parts(pids: list[int], programs: dict, tool: str) -> list[dict]:
+    """A tool's programs, each with its memory, biggest first; the small ones added together at the end."""
+    sizes = sorted(((_footprint(pid), programs.get(pid, (0, ""))[1]) for pid in pids), reverse=True, key=lambda x: x[0])
+    out = [{"name": _program_name(command, tool), "memory": size} for size, command in sizes if size >= SMALL]
+    small = [size for size, _command in sizes if size < SMALL]
+    if sum(small):
+        out.append({"name": "Pages and small programs" if out else "Its pages", "memory": sum(small)})
+    return out
+
+
+def _hub_pids(programs: dict) -> list[int]:
+    """The hub's own programs: itself, and the AI Hub window when that started it (not the tools under them)."""
+    me = os.getpid()
+    parent = programs.get(me, (0, ""))[0]
+    window = "AI Hub.app/" in programs.get(parent, (0, ""))[1]
+    return [me] + ([parent] if window else [])
+
+
+def memory(app: dict, programs: dict | None = None) -> list[dict]:
+    """The memory of a tool and everything it started, program by program: [{name, memory}]."""
     with _lock:
         proc = _procs.get(app["id"])
     root = proc.pid if proc and proc.poll() is None else _listener(app["port"])
-    return sum(_footprint(pid) for pid in _tree(root))
+    programs = programs if programs is not None else _programs()
+    return _parts(_tree(root, programs), programs, app["name"])
 
 
 def mac_memory() -> dict:
@@ -233,13 +271,16 @@ def mac_memory() -> dict:
 
 
 def status() -> dict:
-    out = []
+    out, programs = [], _programs()
     for app in apps():
         s = state(app)
+        parts = memory(app, programs) if s == "running" else []
         out.append({
             "id": app["id"], "name": app["name"], "about": app.get("about", ""), "state": s,
             "tile": app.get("tile", True),
-            "memory": memory(app) if s == "running" else 0,
+            "memory": sum(p["memory"] for p in parts), "parts": parts,
             "error": _errors.get(app["id"], "") if s == "failed" else "",
         })
-    return {"apps": out, "mac": mac_memory()}
+    hub = sum(_footprint(pid) for pid in _hub_pids(programs))
+    # total: all of AI Hub's memory, for the one number in its bar (the tools' parts and the hub's add up to it)
+    return {"apps": out, "hub": hub, "total": hub + sum(a["memory"] for a in out), "mac": mac_memory()}

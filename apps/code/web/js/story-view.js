@@ -49,10 +49,13 @@ function ranges(plan, a) {
   return out;
 }
 
+// A state's class: is-working, is-out-of-time ("working" alone is another style: the spinner's box).
+const stateClass = (state) => (state ? `is-${state.replace(/ /g, "-")}` : "");
+
 function navItem(key, mark, label, state) {
   const b = document.createElement("button");
   b.type = "button";
-  b.className = `story-nav-item ${state || ""}`.trim();
+  b.className = `story-nav-item ${stateClass(state)}`.trim();
   b.dataset.key = key;
   b.innerHTML = `<span class="story-nav-mark"></span><span class="story-nav-label"></span>`;
   b.querySelector(".story-nav-mark").textContent = mark;
@@ -77,26 +80,26 @@ function buildPane(pane) {
 
 function fillPane(pane, part, h) {
   const q = (s) => pane.querySelector(s);
-  q(".sv-chip").textContent = part.chip || "";
-  q(".sv-chip").className = `sv-chip ${(part.state || "").replace(/ /g, "-")}`;
-  q(".sv-title").textContent = part.title;
+  h.setText(q(".sv-chip"), part.chip || "");
+  q(".sv-chip").className = `sv-chip ${stateClass(part.state)}`;
+  h.setText(q(".sv-title"), part.title);
   q(".sv-budget").hidden = !part.budget;
-  q(".sv-budget").textContent = part.budget ? `Thinking budget: ${part.budget}` : "";
+  h.setText(q(".sv-budget"), part.budget ? `Thinking budget: ${part.budget}` : "");
   q(".sv-todo").hidden = !part.todo;
-  q(".sv-todo .sv-text").textContent = part.todo || "";
+  h.setText(q(".sv-todo .sv-text"), part.todo || "");
   q(".sv-result").hidden = !part.result;
   q(".sv-result").classList.toggle("is-bad", !!part.bad);
-  q(".sv-result .sv-label").textContent = part.resultLabel || "";
-  q(".sv-result .sv-text").textContent = part.result || "";
+  h.setText(q(".sv-result .sv-label"), part.resultLabel || "");
+  h.setText(q(".sv-result .sv-text"), part.result || "");
   // its own thinking, steps and loop checks
   const thinking = q(".sv-thinking");
   thinking.hidden = !part.thinking?.trim();
-  q(".sv-thinking .thinking-text").textContent = part.thinking || "";
+  h.setText(q(".sv-thinking .thinking-text"), part.thinking || "");
   q(".sv-thinking .live-dot").hidden = !part.thinkingLive;
-  q(".sv-thinking-label").textContent = part.thinkingLive ? "Its thinking…" : "Its thinking";
+  h.setText(q(".sv-thinking-label"), part.thinkingLive ? "Its thinking…" : "Its thinking");
   const steps = part.steps || [];
   q(".sv-steps").hidden = !steps.length;
-  q(".sv-steps-label").textContent = `Looked at and did ${steps.length} thing${steps.length === 1 ? "" : "s"}`;
+  h.setText(q(".sv-steps-label"), `Looked at and did ${steps.length} thing${steps.length === 1 ? "" : "s"}`);
   const list = q(".sv-steps .steps-list");
   const stepKey = steps.length + ":" + (steps[steps.length - 1]?.summary || "");
   if (list._key !== stepKey) {
@@ -175,13 +178,34 @@ function parts(a, live) {
 // Wide enough (the Watch view, a big window): the stories list goes up beside the prompt, at the top of the
 // conversation, and stays in sight while you scroll (the user, 2026-11-29). Narrow (a phone, or the Ask tab beside its
 // form): it stays in the answer, a row to swipe. Only the conversation's last stories answer gets the side.
+// Placed when the list is first made and when the width changes, not on every update: measuring there made the page
+// work out its layout halfway through being rebuilt (2026-11-30).
 const SIDE_WIDTH = 900;
+const widths = new WeakMap();   // each conversation's width, as last measured
+const resized = new ResizeObserver((entries) => {
+  for (const { target } of entries) {
+    const before = widths.get(target) >= SIDE_WIDTH;
+    widths.set(target, target.clientWidth);
+    if (before !== target.clientWidth >= SIDE_WIDTH) {
+      target.querySelectorAll(".answer-box").forEach((el) => el._nav && placeNav(el, el._nav, el.classList.contains("has-stories")));
+    }
+  }
+});
+function isWide(wrap) {
+  if (!wrap) return false;
+  if (!widths.has(wrap)) {
+    widths.set(wrap, wrap.clientWidth);
+    resized.observe(wrap);
+  }
+  return widths.get(wrap) >= SIDE_WIDTH;
+}
+
 function placeNav(el, nav, on) {
   const side = document.getElementById("thread-side");
   const wrap = side?.parentElement;
   const thread = el.closest(".thread");
   const last = thread && [...thread.querySelectorAll(".answer-box.has-stories")].pop() === el;
-  const wide = wrap && wrap.clientWidth >= SIDE_WIDTH;
+  const wide = isWide(wrap);
   const outside = !!(on && side && last && wide);
   if (outside && nav.parentElement !== side) side.replaceChildren(nav);
   if (!outside && nav.parentElement === side) el.querySelector(".story-layout").prepend(nav);
@@ -218,10 +242,11 @@ export function fillStories(el, a, live, h) {
     nav._key = navKey;
     nav.innerHTML = "";
     nav.append(navItem("research", "◇", "Research", plan.phase === "planning" ? "working" : ""));
-    steps.forEach((x, i) => nav.append(navItem(`s${i + 1}`, MARK[x.state] || "○", `${i + 1}. ${x.text}`, x.state.replace(/ /g, "-"))));
+    steps.forEach((x, i) => nav.append(navItem(`s${i + 1}`, MARK[x.state] || "○", `${i + 1}. ${x.text}`, x.state)));
     if (p.after) nav.append(navItem("after", p.after.state === "done" ? "✓" : p.after.state === "failed" ? "✗" : "◇", "After the stories", p.after.state));
     nav.append(navItem("all", "≡", "Whole log"));
     nav.querySelectorAll(".story-nav-item").forEach((b) => b.addEventListener("click", () => {
+      el.style.minHeight = "";   // (room held for the part you were reading: live.js)
       el._storyPick = b.dataset.key;   // (picked by hand: it stays, until you pick the one being worked on again)
       fillStories(el, el._last.a, el._last.live, h);
     }));

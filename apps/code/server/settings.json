@@ -33,8 +33,11 @@
   "_folders": "Folders the model may look at (read only), each {name, path}. Set in settings.local.json, since they're this machine's paths.",
   "folders": [],
 
-  "_max_steps": "Most times the model may use a tool (look at a folder, read a file...) for one question.",
+  "_max_steps": "Most turns with tools (look at a folder, read a file...) for one question; then it's told to answer, and it isn't counted as finished. A split task's stories and the fix turns have no such limit: their time limit, the loop check and the search breaker end them.",
   "max_steps": 30,
+
+  "_max_stories": "With research (split tasks): the most stories it may write. If it writes more, it's asked once to merge them; after that the extra ones become part of the last.",
+  "max_stories": 5,
 
   "_story_thinking": "With research (split tasks): each story's thinking budget, worked out once the research has written it: per_line tokens for each line in the files its Files: line names (files that exist), at most `most`. The task's Thinking level is the least it gets; a level with no budget stays unlimited. Tasks without research use their Thinking level as it is.",
   "story_thinking": {"per_line": 15, "most": 48000},

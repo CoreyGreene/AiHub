@@ -423,7 +423,7 @@ TOOLS = [
                       "4,000 tokens, so it doesn't go round in circles). long only for hard reasoning."},
          "limit_minutes": {"type": "number", "description": "Minutes before it stops to plan (default 20, 1-240)."},
          "research_model": {**S, "description": "Split research and work: this model (e.g. qwen38-flash-next) "
-                            "reads the project and writes up to 10 stories; `model` (e.g. gemma-31b) then does them in "
+                            "reads the project and writes up to 5 stories; `model` (e.g. gemma-31b) then does them in "
                             "order, and one that fails stops the run. Empty = no split."},
          "research_thinking": {**S, "description": "With research_model: its own thinking level (e.g. deep, 8,000 "
                                "tokens, for qwen38-flash-next); empty = `thinking`."},

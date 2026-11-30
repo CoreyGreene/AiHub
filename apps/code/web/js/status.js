@@ -1,13 +1,16 @@
-// The line at the top: the GPU's memory (whole Mac / taken by the model), which model is loaded, and the queue.
+// The line at the top: which model is loaded, and the queue. The GPU's memory too (whole Mac / taken by the model) when
+// Code AI runs on its own: in AI Hub the hub's bar shows all its memory, once (the user, 2026-11-29).
 // Refreshed every few seconds while the page is on screen. Others can ask for the latest with lastStatus().
 
 import { setClock } from "./clock.js";
+import { keepPlace } from "./live.js";
 
 const box = document.getElementById("status");
 const bar = document.getElementById("working-now");
 const REFRESH_MS = 3000;
 let latest = null;
 const listeners = [];
+const inHub = !!document.querySelector('script[src="/hub/bar.js"]');
 
 const gb = (n) => `${n.toFixed(1)} GB`;
 
@@ -28,6 +31,7 @@ async function refresh() {
     const res = await fetch("api/status");
     latest = await res.json();
     const { memory: m, model, queue } = latest;
+    const placed = keepPlace(document.querySelector("main.view:not([hidden])"), { hold: false });
     box.innerHTML = `
       <span class="gpu-name"></span>
       <span class="gpu-meter" aria-hidden="true"><span class="used"></span><span class="mine"></span></span>
@@ -37,7 +41,10 @@ async function refresh() {
     const queueBox = box.querySelector(".gpu-queue");
     queueBox.textContent = queueText(queue);
     queueBox.classList.toggle("busy", queue.working + queue.waiting > 0);
-    if (!m.total_gb) {
+    if (inHub) {
+      box.querySelector(".gpu-meter").remove();
+      box.querySelector(".gpu-text").remove();
+    } else if (!m.total_gb) {
       box.querySelector(".gpu-meter").remove();
       box.querySelector(".gpu-text").textContent = m.name;
     } else {
@@ -45,6 +52,7 @@ async function refresh() {
       box.querySelector(".mine").style.width = `${Math.min(m.mine_gb / m.total_gb, 1) * 100}%`;
       box.querySelector(".gpu-text").textContent = `${gb(m.used_gb)} of ${gb(m.total_gb)} used · model ${gb(m.mine_gb)}`;
     }
+    placed();
     listeners.forEach((fn) => fn(latest));
     showWorking(queue.working + queue.waiting > 0, model);
   } catch {
@@ -55,21 +63,22 @@ async function refresh() {
 // Working now: on every tab, what's being answered (so a phone that opens Code AI sees it), with its clock. Tap it to
 // open that conversation (or that batch run).
 async function showWorking(busy, model) {
-  if (!busy) {
+  const placed = () => keepPlace(document.querySelector("main.view:not([hidden])"), { hold: false });
+  const hide = () => {
+    const put = placed();
     bar.hidden = true;
-    return;
-  }
+    put();
+  };
+  if (!busy) return hide();
   const list = await fetch("api/queue").then((r) => r.json()).catch(() => null);
   const now = list && (list.find((j) => j.status !== "waiting") || list[0]);
-  if (!now) {
-    bar.hidden = true;
-    return;
-  }
+  if (!now) return hide();
   const advanced = location.hash.startsWith("#ask/advanced") || localStorage.getItem("codeai-ask-mode") === "advanced";
   bar.href = now.conversation ? `#ask${advanced ? "/advanced" : ""}/${now.conversation}` : now.run ? `#bulk/${now.run}` : "#ask";
   const name = model.id === now.model ? model.name : now.model;
   const what = { loading: "loading the model", waiting: "waiting", thinking: "thinking", looking: "looking at files",
     answering: "answering", checking: "building and testing" }[now.status] || now.status;
+  const put = placed();
   bar.innerHTML = `<span class="wn-dot"></span><span class="wn-text"></span><span class="wn-clock"></span><span class="wn-more"></span>`;
   bar.querySelector(".wn-text").textContent =
     `Working now: ${now.prompt.split("\n")[0].slice(0, 120)} · ${name} · ${what}`;
@@ -81,6 +90,7 @@ async function showWorking(busy, model) {
   const more = list.length - 1;
   bar.querySelector(".wn-more").textContent = more ? `+${more} waiting` : "";
   bar.hidden = false;
+  put();
 }
 
 export const lastStatus = () => latest;

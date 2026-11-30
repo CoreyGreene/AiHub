@@ -1,9 +1,11 @@
 // The line at the top: which graphics card, how much of its memory is used
 // (whole card) and taken by this website, and the picture queue. Refreshed
-// every few seconds while the page is on screen.
+// every few seconds while the page is on screen. In AI Hub its memory isn't shown
+// here: the hub's bar shows all of AI Hub's, once.
 
 const box = document.getElementById("gpu");
 const REFRESH_MS = 3000;
+const inHub = !!document.querySelector('script[src="/hub/bar.js"]');
 
 const gb = (n) => `${n.toFixed(1)} GB`;
 
@@ -26,7 +28,7 @@ async function refresh() {
     const queueBox = box.querySelector(".gpu-queue");
     queueBox.textContent = queueText(queue);
     queueBox.classList.toggle("busy", queue.working + queue.waiting > 0);
-    if (g.total_gb === undefined) {
+    if (inHub || g.total_gb === undefined) {
       box.querySelector(".gpu-meter").remove();
       box.querySelector(".gpu-text").remove();
       return;

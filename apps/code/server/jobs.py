@@ -9,6 +9,7 @@ before it), the one folder its tools may see, and on_done, called with its resul
 """
 
 import difflib
+import itertools
 import json
 import os
 import queue as queue_module
@@ -319,13 +320,17 @@ def _answer(job_id: str, job: dict):
         _say(job_id, "\n\n> ⚠ **It says it changed files, but no file was changed.** Its edits failed: check the "
                      "steps above before trusting this answer.")
         _update(job_id, message="It says it changed files, but no file was changed.")
+    elif finish == "cut":
+        _update(job_id, message="It was cut off before it said it was finished (see its steps): check its work.")
     elif finish == "length":
         _update(job_id, message="It ran out of room (the longest answer is max_tokens in settings.json).")
     elif finish == "unable" and (job.get("plan") or {}).get("kind") == "stories":
         steps = job["plan"].get("steps") or []   # (a story failed its checks: not the time limit)
         bad = next((i for i, x in enumerate(steps) if x.get("state") == "failed"), None)
         done = sum(1 for x in steps if x.get("state") == "done")
-        _update(job_id, message=(f"Stopped at story {bad + 1}: it failed its checks. " if bad is not None else "")
+        _update(job_id, message=(f"Stopped at story {bad + 1}: it " + ("was cut off before it finished. " if str(
+                    steps[bad].get("report", "")).startswith("It was cut off") else "failed its checks. ")
+                   if bad is not None else "")
                 + f"{done} of {len(steps)} stories done, so the work isn't finished.")
     elif finish == "unable":
         _update(job_id, message=f"It hit the {job['limit']:g}-minute limit (see the end of the answer).")
@@ -396,10 +401,11 @@ def _final_fix(job_id, job, instructions, definitions, state, has_editor, questi
     text = (f"{question}\n\n(The work on this task is done: its changes are already in the folder. Files changed: "
             f"{', '.join(changed) or 'none'}.\n\nCode AI's final check failed:\n\n{job.get('final_report', '')}"
             "\n\nFind why and fix it. Don't remove, weaken, skip or hard-code any test or check to make it pass: fix "
-            "the cause. Run the failing checks again (run_check) to see them pass. Then finish with a short note of "
+            "the cause. Run the failing checks again (run_check) to see them pass, then every test the request's Done when "
+            "names (a failed build means none has run yet). Then finish with a short note of "
             "what was wrong and what you fixed.)")
     finish = _talk(job_id, job, m, [{"role": "system", "content": instructions}, {"role": "user", "content": text}],
-                   definitions, state, has_editor, time.time() + job["limit"] * 60)
+                   definitions, state, has_editor, time.time() + job["limit"] * 60, capped=False)
     if finish in ("stopped", "lost") or job["stop"].is_set():
         return None
     again = _final_check(job_id, job, question, again=True)
@@ -527,10 +533,10 @@ def _rescue(job_id, job, m, instructions, definitions, state, has_editor, questi
         _set_plan(job_id, phase="stopped")
         return finish
     plan = _read_plan(job["answer"][before:])
-    if finish == "time" and not plan:
+    if finish in ("time", "cut") and not plan:
         # out of planning time with no plan written: one short last turn, no tools and no thinking, to write it
         # (2026-11-28: a run had its plan in its thinking and still ended "unable")
-        _say(job_id, "\n\n*(Out of planning time: one last turn to write the plan down.)*\n\n")
+        _say(job_id, f"\n\n*(Out of planning {'time' if finish == 'time' else 'turns'}: one last turn to write the plan down.)*\n\n")
         notes = _learned(job, since=before_steps, notes=False) + "\n\n" + _tail(
             job["thinking"][thinking_before:] + "\n" + job["answer"][before:], 20_000)
         plan = _write_down(job_id, job, m, system, question, notes, "the plan", PLAN_FORM.format(most=MAX_PLAN_STEPS),
@@ -577,12 +583,34 @@ def _rescue(job_id, job, m, instructions, definitions, state, has_editor, questi
                          f"{len(plan)} steps done.**")
             _set_plan(job_id, step=n, state="out of time", phase="unable")
             return "unable"
+        if finish == "cut":
+            _say(job_id, f"\n\n**Step {n} was cut off before it finished, so it stopped there: {n - 1} of "
+                         f"{len(plan)} steps done.**")
+            _set_plan(job_id, step=n, state="failed", phase="unable")
+            return "cut"
         _set_plan(job_id, step=n, state="done")
     _set_plan(job_id, phase="done")
     return "stop"
 
 
-MAX_STORIES = 10
+MAX_STORIES = 20   # the most read from what the research wrote (and in a pick-up): a safety limit
+
+
+def most_stories() -> int:
+    """The most stories a research may end with (settings' max_stories)."""
+    return max(1, int(settings.get().get("max_stories") or 5))
+
+
+def _cap_stories(stories: list[dict]) -> list[dict]:
+    """No more than most_stories(): the ones past it become part of the last one, so nothing to do is lost."""
+    most = most_stories()
+    if len(stories) <= most:
+        return stories
+    last, more = stories[most - 1], stories[most:]
+    detail = "\n\n".join([last["detail"]] + [f"Also, in this story: {x['title']}\n{x['detail']}" for x in more])
+    return stories[: most - 1] + [{"title": f"{last['title']} (and {len(more)} more)", "detail": detail}]
+
+
 STORY_MOST = 20_000   # characters of one story kept (a safety limit only: 2026-11-29 a 2,000 cut lost half a good story)
 
 
@@ -639,9 +667,9 @@ Do: what to change, exactly (which function or lines, and how)
 Files: the files it touches (check they exist)
 Done when: how to tell it worked ({testing})
 
-Each story must leave the project building: keep a change and what it needs together (a new rules key goes in the
-same story as the code that reads it). Its "Done when" names only the checks and tests that pass once that story is
-done; the task's own tests are run at the end.
+Keep a change and everything it needs together in one story (a new rules key with the code that reads it; a name that's
+removed with every file that uses it, its tests too). The project only has to build once the last story is done: the
+build and the task's own tests are run at the end. A story's "Done when" names only what's true once that story is done.
 
 Answer with the size line, the stories (and the "Noticed:" line, if any), and nothing else."""
 
@@ -670,7 +698,13 @@ def _fill_research(question: str, testing: str) -> str:
     text = research_prompt()
     if "{question}" not in text:
         text = "{question}\n\n" + text
-    return text.replace("{question}", question).replace("{most}", str(MAX_STORIES)).replace("{testing}", testing)
+    return text.replace("{question}", question).replace("{most}", str(most_stories())).replace("{testing}", testing)
+
+STORY_BUILDS = """
+
+The project doesn't have to build when your story is done: Code AI builds it and runs the tests once the last story is
+finished. Leave what belongs to a later story to that story, even if the build fails without it. If something only your
+own change breaks isn't in any other story, fix it, in whichever file it's in. Don't remove or weaken what a test checks."""
 
 STORY_PROMPT = """The whole request (for reference):
 {question}
@@ -685,7 +719,7 @@ Your job now is story {n} of {count} only:
 {story}
 
 Do just this story, then finish with a short note for whoever does the next one: which files you changed and anything
-they need to know."""
+they need to know.""" + STORY_BUILDS
 
 WRITE_DOWN = """{question}
 
@@ -819,6 +853,9 @@ def _story_problems(stories: list[dict], work: str = "") -> list[str]:
     """What's off in the stories' format (2026-11-28: one researcher wrote titles with its musings in them and no
     Do / Files / Done when), and files they name that aren't there: [] when they're all as asked."""
     out = _missing_files(stories, work)
+    if len(stories) > most_stories():
+        out.append(f"There are {len(stories)} stories, and at most {most_stories()} are allowed: put the ones that belong "
+                   "together into one (every change still in there), in order.")
     for n, x in enumerate(stories, 1):
         if len(x["title"]) > 90 or THINKING_WORDS.search(x["title"]):
             out.append(f"Story {n}'s title isn't a short title (keep it under 10 words, with no thinking in it).")
@@ -836,7 +873,7 @@ def _story_text(n: int, story: dict) -> str:
 
 
 def _split(job_id, job, instructions, definitions, state, has_editor, question) -> str:
-    """Split research and work: the research model looks (no changes) and writes up to MAX_STORIES stories; then the
+    """Split research and work: the research model looks (no changes) and writes up to max_stories stories; then the
     working model does them in order, each in a fresh conversation (or one conversation through them all). One that
     fails or runs out of time stops the run there. "stop", "unable" or "stopped"."""
     limit = job["limit"]
@@ -879,12 +916,12 @@ def _split(job_id, job, instructions, definitions, state, has_editor, question) 
             _set_plan(job_id, phase="stopped")
             return finish
         stories = _read_stories(job["answer"][before:])
-        if finish == "time" and not stories:   # (out of research time: one last turn to write them down)
-            _say(job_id, "\n\n*(Out of research time: one last turn to write the stories down.)*\n\n")
+        if finish in ("time", "cut") and not stories:   # (out of time or turns: one last turn to write them down)
+            _say(job_id, f"\n\n*(Out of research {'time' if finish == 'time' else 'turns'}: one last turn to write the stories down.)*\n\n")
             notes = _learned(job, since=before_steps, notes=False) + "\n\n" + _tail(
                 job["thinking"][thinking_before:] + "\n" + job["answer"][before:], 20_000)
             stories = (_write_down(job_id, job, m, system, question, notes, "the stories",
-                                   STORIES_FORM.format(most=MAX_STORIES), has_editor, state, _read_stories)
+                                   STORIES_FORM.format(most=most_stories()), has_editor, state, _read_stories)
                        or _read_stories(job["thinking"][thinking_before:]))
         size = re.search(r"^\W*Size\W*\s*(small|medium|large)\b", job["answer"][research_began:], re.I | re.M)
         size = size.group(1).lower() if size else ""
@@ -910,6 +947,9 @@ def _split(job_id, job, instructions, definitions, state, has_editor, question) 
                 stories = again
             else:
                 _say(job_id, "\n\n*(The rewrite was no better: the stories as first written are used.)*")
+        if len(stories) > most_stories():
+            _say(job_id, f"\n\n*({len(stories)} stories, over the {most_stories()} allowed: the last ones are done as one.)*")
+            stories = _cap_stories(stories)
     _update(job_id, plan={"phase": "steps", "kind": "stories", "minutes": limit, "research": research_name,
                           "work": names[work_model], "size": size,
                           "steps": [{"text": x["title"], "detail": x["detail"],
@@ -926,7 +966,7 @@ def _split(job_id, job, instructions, definitions, state, has_editor, question) 
     titles = "\n".join(f"{n}. {x['title']}" for n, x in enumerate(stories, 1))
     done = [f"Story {k}: {(resume.get('notes') or {}).get(str(k)) or '(done in an earlier run)'}"
             for k in range(1, start)]
-    talk = None
+    talk, broken = None, ""   # (broken: the build's errors after the story before, if any)
     for n, story in enumerate(stories, 1):
         if n < start:   # (picked up further on: done before)
             continue
@@ -945,13 +985,16 @@ def _split(job_id, job, instructions, definitions, state, has_editor, question) 
                      + (f"*Thinking budget: {sized}*\n\n" if sized else ""))
         before = len(job["answer"])
         head = finder.head_start(work, story["title"] + "\n" + story["detail"])
+        if broken:
+            head += ("\n\n(The build doesn't pass after the story before. Only fix what your story is about, or what no "
+                     "later story will; its errors:\n" + broken + ")")
         if n == start and resume.get("before"):   # (picked up at a story that went wrong last time)
             head = ("\n\n(This story was tried before and didn't work. What happened then:\n" + resume["before"] +
                     "\nThat attempt's changes may still be in the files: look at them before you change anything.)"
                     + head)
         ask = ("Your job now is " + _story_text(n, story).replace("Story", "story", 1) + f" (of {len(stories)}).\n\nDo "
                "just this story, then finish with a short note: which files you changed and anything the next story "
-               "needs to know." + head)
+               "needs to know." + STORY_BUILDS + head)
         if job.get("one_conversation"):
             if talk is None:   # (one conversation through every story: the list once, then each story in turn)
                 intro = ONE_CONVERSATION_INTRO.format(question=question, stories="\n\n".join(
@@ -959,14 +1002,14 @@ def _split(job_id, job, instructions, definitions, state, has_editor, question) 
                 talk = [system, {"role": "user", "content": intro + "\n\n" + ask}]
             else:
                 talk.append({"role": "user", "content": ask})
-            finish = _talk(job_id, job, m, talk, definitions, state, has_editor, time.time() + limit * 60)
+            finish = _talk(job_id, job, m, talk, definitions, state, has_editor, time.time() + limit * 60, capped=False)
             talk.append({"role": "assistant", "content": job["answer"][before:].strip() or "(done)"})
         else:
             text = STORY_PROMPT.format(question=question, titles=titles, n=n, count=len(stories),
                                        story=_story_text(n, story),
                                        done="\n".join(done) or "(nothing yet: this is the first story)") + head
             finish = _talk(job_id, job, m, [system, {"role": "user", "content": text}], definitions, state,
-                           has_editor, time.time() + limit * 60)
+                           has_editor, time.time() + limit * 60, capped=False)
         done.append(f"Story {n}: {_tail(job['answer'][before:], 2000) or '(no note)'}")   # (its closing note: the end)
         _story_mark(job_id, n, note=done[-1].split(": ", 1)[1])   # (kept with the plan: a pick-up later uses it)
         if finish in ("stopped", "lost"):
@@ -978,36 +1021,24 @@ def _split(job_id, job, instructions, definitions, state, has_editor, question) 
             _story_mark(job_id, n, report=f"It ran out of its {limit:g} minutes. Its closing words:\n" + done[-1])
             _set_plan(job_id, step=n, state="out of time", phase="unable")
             return "unable"
-        if job.get("build_check", True) and work:
-            # the project's own checks after each story (2026-11-28: a story with made-up keys and positions looked
-            # fine on paper): failing, one turn to fix them, then again; still failing, the story's failed
+        if finish == "cut":   # (never counted as done, even if the build passes: 2026-11-30, story 2 was)
+            _say(job_id, f"\n\n**Story {n} was cut off before it finished, so the run stops here: {n - 1} of "
+                         f"{len(stories)} stories done.**")
+            _story_mark(job_id, n, report="It was cut off before it finished. Its closing words:\n" + done[-1])
+            _set_plan(job_id, step=n, state="failed", phase="unable")
+            return "unable"
+        if job.get("build_check", True) and work and n < len(stories):
+            # a build after each story, only to tell the next one how it stands (the user, 2026-11-30: a failed one
+            # stopped the run, though what it needed was a later story's). The final check is the one that counts: it
+            # has a fix turn.
             passed, report = _check_story(job_id, job, story)
+            broken = "" if passed else _error_lines(report)
             if not passed:
-                _say(job_id, f"\n\n*(The checks failed after story {n}: one turn to fix it.)*\n\n")
-                fix = (f"After story {n}, the project's checks failed:\n\n{report}\n\nFix what they report (in this "
-                       "story's changes), then finish with a short note of what you fixed.")
-                _fresh_thinking(job, m, state)
-                _story_budget(state, story, work)
-                if job.get("one_conversation") and talk is not None:
-                    talk.append({"role": "user", "content": fix})
-                    finish = _talk(job_id, job, m, talk, definitions, state, has_editor, time.time() + limit * 60)
-                else:
-                    finish = _talk(job_id, job, m, [system, {"role": "user", "content": STORY_PROMPT.format(
-                        question=question, titles=titles, n=n, count=len(stories), story=_story_text(n, story),
-                        done="\n".join(done[:-1]) or "(nothing yet: this is the first story)") +
-                        "\n\n(You did this story already: your changes are in the files. " + fix + ")"}],
-                        definitions, state, has_editor, time.time() + limit * 60)
-                if finish in ("stopped", "lost"):
-                    _set_plan(job_id, step=n, state="stopped", phase="stopped")
-                    return finish
-                passed, report = _check_story(job_id, job, story)
-                if not passed:
-                    _say(job_id, f"\n\n**Story {n} still fails its checks, so the run stops here: {n - 1} of "
-                                 f"{len(stories)} stories done.**\n\n```\n{report[-1500:]}\n```")
-                    _story_mark(job_id, n, report="Its checks failed, even after a turn to fix them:\n" +
-                                _check_report(report, 3000))
-                    _set_plan(job_id, step=n, state="failed", phase="unable")
-                    return "unable"
+                _say(job_id, f"\n\n*(The build doesn't pass after story {n} yet: the run goes on, and the final check "
+                             "decides.)*\n")
+        if job["stop"].is_set():
+            _set_plan(job_id, step=n, state="stopped", phase="stopped")
+            return "stopped"
         _set_plan(job_id, step=n, state="done")
     _set_plan(job_id, phase="done")
     return "stop"
@@ -1016,7 +1047,7 @@ def _split(job_id, job, instructions, definitions, state, has_editor, question) 
 
 
 def _check_story(job_id, job, story) -> tuple[bool, str]:
-    """The check after a story: the build only. Tests wait for the final check, even ones the story's "Done when"
+    """The check after a story: the build only, and it stops nothing (_split says why). Tests wait for the final check, even ones the story's "Done when"
     names (the user, 2026-11-29: a story's test can need later stories first; Qwen's story 2 named dataTest, which
     couldn't pass until stories 3 to 5, and spent its fix turn on it). A failed final check gets a fix turn of its own
     (_final_fix). (passed, what failed). It shows in the steps."""
@@ -1036,6 +1067,12 @@ def _check_story(job_id, job, story) -> tuple[bool, str]:
     finally:
         _update(job_id, paused="")
     return ok, "" if ok else _check_report(out)
+
+
+def _error_lines(report: str, most: int = 2000) -> str:
+    """A failed build's errors, in short, for the next story."""
+    lines = list(dict.fromkeys(x.strip() for x in report.splitlines() if re.search(r"\berror:|\bundefined\b", x, re.I)))
+    return "\n".join(lines)[:most] or _tail(report, most)
 
 
 def _story_mark(job_id: str, n: int, **fields) -> None:
@@ -1074,9 +1111,12 @@ def _set_plan(job_id: str, step: int = 0, state: str = "", phase: str = ""):
             plan["phase"] = phase
 
 
-def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline) -> str:
-    """One conversation: the model thinks, uses tools, answers. Its finish: "stop", "length", "stopped", or "time"
-    (past the deadline: cut off mid-answer, or before its next turn)."""
+def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline, capped=True) -> str:
+    """One conversation: the model thinks, uses tools, answers. Its finish: "stop", "length", "stopped", "time" (past
+    the deadline: cut off mid-answer, or before its next turn), or "cut" (it didn't finish by itself: it used up
+    max_steps, or kept writing its tool calls as plain text). capped=False: no max_steps (a story's work and the fix
+    turns, 2026-11-30: three in a row were cut off on turn 31 and taken as finished): the time limit, the loop check
+    and the search breaker end it."""
     finish = "stop"
     _update(job_id, phase_began=time.time())   # (the clock on the page: this part's time against the limit)
     thinking_began = len(job["thinking"])   # (its notes at the budget: this conversation's thinking, not the whole job's)
@@ -1088,12 +1128,21 @@ def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline) ->
     skips = {"row": 0, "rest": False, "why": ""}   # repeats skipped in a row; 3: its next turn has no tools
     failed = {}   # failed changes (the same edit sent again, 2026-11-28: one failed 12 times): their count
     most = job.get("max_steps") or settings.get()["max_steps"]  # a bulk task can allow fewer
-    for step in range(most + 1):
+    capped = capped and bool(definitions)   # (no tools at all: nothing to count)
+    unread = 0   # turns whose tool call came as plain text: asked for again
+    # (past the last turn: room for one that its thinking budget or the loop check ended before it could answer)
+    for step in itertools.count() if not capped else range(most + 4):
         if time.time() > until[0]:
             return "time"
-        rested = skips["rest"] and step != most
-        last = step == most or skips["rest"]
+        out = capped and step >= most   # its turns with tools are used up
+        rested = skips["rest"] and not out
+        last = out or skips["rest"]
         skips["rest"] = False
+        if capped and step == most:   # (it's told: else it goes on calling tools that aren't there)
+            messages.append({"role": "user", "content": LAST_TURN})
+            with _lock:
+                job["steps"].append({"tool": "cut", "arguments": {}, "ok": True,
+                                     "summary": f"all {most} of its turns with tools are used: told to say where it got to"})
         calls, said, first, latest = [], "", 0.0, 0.0
         # the last step has no tools, so it must answer with what it found
         budget = state["budget"]
@@ -1188,11 +1237,32 @@ def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline) ->
         if finish == "broken":   # (tried twice more: the run ends, saying why)
             finish = "lost"
             job["broken_out"] = True
+        if last and definitions and not calls and _left_call(said):
+            # (no tools were sent, so the calls it wrote anyway came as plain text: not its answer)
+            _put_aside(job, said, TOOL_TEXT.sub("", said).strip())
         if rested and not calls and finish not in ("stopped", "lost"):
             # (its turn without tools is over: tools back, to do what it just said)
             messages.append({"role": "assistant", "content": said})
             messages.append({"role": "user", "content": "(Your tools are back. Now do it: make that change, or "
                                                          "finish with your answer.)"})
+            continue
+        if out and not calls and finish not in ("stopped", "lost"):
+            return "cut"
+        if definitions and not last and not calls and finish not in ("stopped", "lost") and _left_call(said):
+            # its call came as plain text, so nothing ran: not an answer. Asked for again, twice at most.
+            unread += 1
+            _put_aside(job, said, TOOL_TEXT.sub("", said).strip())
+            if unread > 2:
+                return "cut"
+            messages.append({"role": "assistant", "content": said})
+            messages.append({"role": "user", "content": (
+                "(That tool call came as plain text, so it wasn't run. Make it again: one tool call at a time, in the "
+                "tool-call format, its arguments complete.)")})
+            with _lock:
+                job["steps"].append({"tool": "retry", "arguments": {}, "ok": True,
+                                     "summary": "its tool call came as plain text, so it wasn't run: asked for it again"})
+            _update(job_id, status="thinking")
+            finish = "stop"
             continue
         if finish in ("stopped", "lost") or not calls:
             return finish
@@ -1273,7 +1343,31 @@ def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline) ->
                                      "the same change failed twice: one turn without tools to look first" if edit else
                                      "asked for the same thing again and again: one turn without tools"})
         _update(job_id, status="thinking")
-    return finish
+    return "cut"
+
+
+LAST_TURN = ("(Those were your last turns with tools: there are none now, so don't call any. Answer with what you found. "
+             "If you were changing something, say plainly what's done and what isn't.)")
+
+
+CALL_START = re.compile(r"<tool_call>\s*(?:<function=|\{)|<function=[\w.\-]+>")
+
+
+def _left_call(text: str) -> bool:
+    """It ends on a tool call written as plain text (not one shown in a code block or `quotes`, or talked about)."""
+    start = next(CALL_START.finditer(text or ""), None)
+    if not start or text[: start.start()].count("```") % 2 or text[: start.start()].endswith("`"):
+        return False
+    body = text[start.start():].rstrip()
+    return body.endswith(("</tool_call>", "</function>")) or not re.search(r"</tool_call>|</function>", body)
+
+
+def _put_aside(job: dict, said: str, keep: str = "") -> None:
+    """What it just wrote isn't its answer: to its thinking (as what it says before a tool call), keeping `keep`."""
+    with _lock:
+        if said and job["answer"].endswith(said):
+            job["answer"] = job["answer"][: len(job["answer"]) - len(said)] + keep
+            job["thinking"] += ("\n" if job["thinking"] else "") + said
 
 
 LOOKING = {"list_files", "find_files", "read_file", "search", "finder_search", "read_notes"}

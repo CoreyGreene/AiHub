@@ -196,9 +196,7 @@ button.primary:disabled { opacity: 0.6; cursor: default; }
 }
 .note strong { display: block; margin-bottom: 4px; }
 
-/* Waiting for a picture: a spinning ring. */
-.working { display: grid; justify-items: center; gap: 14px; color: var(--muted); }
-.working p { margin: 0; }
+/* Waiting: a spinning ring. */
 .spinner {
   width: 56px;
   height: 56px;
@@ -234,7 +232,6 @@ button.primary:disabled { opacity: 0.6; cursor: default; }
 .button:hover { border-color: var(--accent); }
 
 /* Progress bar under the spinner while drawing. */
-.working { width: min(100%, 320px); }
 .bar { width: 100%; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
 .bar[hidden] { display: none; }
 .bar span { display: block; height: 100%; width: 0; background: var(--accent); transition: width 0.4s; }
@@ -691,6 +688,11 @@ button.task-main { cursor: pointer; }
 .working-now .wn-clock { flex: none; font-variant-numeric: tabular-nums; font-weight: 700; }
 .working-now .wn-more { flex: none; color: var(--muted); }
 @keyframes wn-pulse { 50% { opacity: 0.3; } }
+/* (a row of its own, always: as its words change it mustn't move the rows around it) */
+.working-now { order: 4; flex: 1 1 100%; }
+.gear { order: 0; }
+/* (one line, always: a long "paused while it runs ..." mustn't push the page down while it's read) */
+.working-now .wn-clock { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 520px) { .working-now { flex-wrap: wrap; } .working-now .wn-text { flex-basis: calc(100% - 20px); } }
 
 .working-now[hidden], .worktree-plan[hidden], .advanced-only[hidden] { display: none; }
@@ -721,6 +723,16 @@ button.task-main { cursor: pointer; }
 #view-ask.watching .watch-only { display: inline-flex; }
 #view-ask.watching .subtabs, #view-ask.watching #ask-form, #view-ask.watching #editor-panel { display: none !important; }
 #view-ask.watching .create-area { grid-template-columns: minmax(0, 1fr) !important; }
+
+/* Hide settings (ask.js): an open conversation alone, full width. Not while a file is open in the live editor. */
+#view-ask.form-hidden .create-area:not(:has(#editor-panel:not([hidden]))) { grid-template-columns: minmax(0, 1fr); }
+#view-ask.form-hidden .create-area:not(:has(#editor-panel:not([hidden]))) > #ask-form { display: none; }
+#form-toggle { flex: none; white-space: nowrap; margin-left: auto; }
+#form-toggle[hidden], #view-ask.watching #form-toggle,
+.create-area:has(#editor-panel:not([hidden])) #form-toggle { display: none; }
+
+/* live.js keeps the reader's place in a live answer (Safari has no scroll anchoring; one way for every browser) */
+.answer-box { overflow-anchor: none; }
 
 /* Pick up: the earlier research's stories, each one editable */
 .pickup-stories { display: flex; flex-direction: column; gap: 10px; }
@@ -765,10 +777,10 @@ button.task-main { cursor: pointer; }
 .story-nav-item:hover { border-color: var(--muted); }
 .story-nav-item.is-picked { border-color: var(--accent); background: rgba(124, 108, 255, 0.12); }
 .story-nav-mark { flex: 0 0 auto; width: 1em; text-align: center; color: var(--muted); }
-.story-nav-item.done .story-nav-mark { color: #7ad18f; }
-.story-nav-item.working .story-nav-mark { color: var(--accent); }
-.story-nav-item.failed .story-nav-mark, .story-nav-item.out-of-time .story-nav-mark { color: #ff7b7b; }
-.story-nav-item.waiting .story-nav-label { color: var(--muted); }
+.story-nav-item.is-done .story-nav-mark { color: #7ad18f; }
+.story-nav-item.is-working .story-nav-mark { color: var(--accent); }
+.story-nav-item.is-failed .story-nav-mark, .story-nav-item.is-out-of-time .story-nav-mark { color: #ff7b7b; }
+.story-nav-item.is-waiting .story-nav-label { color: var(--muted); }
 .story-nav-label { overflow-wrap: anywhere; }
 @container (min-width: 760px) {
   .story-layout.is-on { grid-template-columns: 250px minmax(0, 1fr); gap: 18px; align-items: start; }
@@ -783,9 +795,9 @@ button.task-main { cursor: pointer; }
 .sv-chip { font-size: 0.72rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted);
   border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; }
 .sv-chip:empty { display: none; }
-.sv-chip.done, .sv-chip.passed { color: #7ad18f; border-color: #3d6b48; }
-.sv-chip.working { color: var(--accent); border-color: var(--accent); }
-.sv-chip.failed, .sv-chip.out-of-time { color: #ff7b7b; border-color: #7a3b3b; }
+.sv-chip.is-done, .sv-chip.is-passed { color: #7ad18f; border-color: #3d6b48; }
+.sv-chip.is-working { color: var(--accent); border-color: var(--accent); }
+.sv-chip.is-failed, .sv-chip.is-out-of-time { color: #ff7b7b; border-color: #7a3b3b; }
 .sv-budget { margin: -6px 0 0; }
 .sv-block { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
 .sv-label { font-size: 0.75rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted);

@@ -110,7 +110,7 @@ only is looked for in the hub's models folder (`GeneralModels`) under AiHub, or 
   `pipeline-runs/` (git-ignored).
 - **History:** every conversation (one JSON file each in `history/`), newest first. Open one to carry it on. **Delete all** (it asks first) clears them, except one still being answered.
 - **Settings (gear):** which model is loaded, a button to let it go, and the queue with a Stop for each question.
-- **The top line:** the model loaded, the GPU memory in use (whole Mac) and the model's share, and the queue.
+- **The top line:** the model loaded and the queue (and, without the hub, the GPU memory in use and the model's share).
 
 ## How it's laid out
 

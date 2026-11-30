@@ -7,6 +7,7 @@ import { refreshStatus } from "./status.js";
 import { mmss, setClock } from "./clock.js";
 import { fillConvId } from "./conv-id.js";
 import { fillStories } from "./story-view.js";
+import { keepPlace, setHTML, setText } from "./live.js";
 import { fillResearchThinking } from "./research.js";
 import { pick } from "./picker.js";
 import { connectEditor, editorHasDraft, editorPath, openEditor, setEditorBusy } from "./editor.js";
@@ -244,23 +245,23 @@ function answerEl() {
   return el;
 }
 
-// Live answers are refilled every poll: set HTML only when it's different, so a code block being scrolled sideways
-// (on the phone) isn't rebuilt under the finger and thrown back to the start.
-function setHTML(el, html) {
-  if (el._html === html) return;
-  el._html = html;
-  el.innerHTML = html;
+// Live answers are refilled every poll, under someone reading them: live.js keeps their place.
+function fillAnswer(el, a, live) {
+  const placed = keepPlace(el);
+  fillParts(el, a, live);
+  placed();
 }
 
-function fillAnswer(el, a, live) {
+function fillParts(el, a, live) {
   const thinking = el.querySelector(".thinking");
   thinking.hidden = !(a.thinking || "").trim();
-  el.querySelector(".thinking-text").textContent = a.thinking || "";
+  setText(el.querySelector(".thinking-text"), a.thinking || "");
   el.querySelector(".live-dot").hidden = !(live && a.status === "thinking");
   el.querySelector(".thinking-label").textContent = live && a.status === "thinking" ? "Thinking…" : "Thinking";
   showSteps(el, a.steps || [], live && a.status === "looking");
   showLoopChecks(el, a.loop_checks || []);
-  showPlan(el, a.plan, live);
+  const stories = !!(a.plan && a.plan.kind === "stories" && (a.plan.steps || []).length);
+  showPlan(el, stories ? null : a.plan, live);   // (a stories run has its stories list instead)
   showChanges(el, a, live);
   const answer = el.querySelector(".answer");
   answer.classList.toggle("failed", a.status === "failed");
@@ -301,7 +302,7 @@ function fillAnswer(el, a, live) {
     note.textContent = a.message;
     meta.append(note);
   }
-  if (fillStories(el, a, live, { render, setHTML, stepText })) el.querySelector(".plan-box").hidden = true;
+  fillStories(el, a, live, { render, setHTML, setText, stepText, keepPlace });
 }
 
 // What it looked at: one line per tool it used ("Read ~/Desktop/notes.txt: 40 lines").
@@ -318,6 +319,7 @@ export function stepText(s) {
   if (s.tool === "loop_check") return `Second opinion on a repeated thought`;
   if (s.tool === "budget") return `Thinking budget`;
   if (s.tool === "retry") return `Tried a turn again`;
+  if (s.tool === "cut") return `Out of turns`;
   if (s.tool === "final_fix") return `Fix turn after the final check`;
   if (s.tool === "finder_search") return `Asked the project's index "${a.question || a.query || ""}"`;
   if (s.tool === "read_notes") return `Read its notes (${a.action || "list"}${a.turn ? `, turn ${a.turn}` : ""}${a.part ? ` ${a.part}` : ""}${a.query ? ` "${a.query}"` : ""})`;
@@ -331,6 +333,9 @@ function showSteps(el, steps, live) {
   el.querySelector(".steps-label").textContent =
     `${live ? "Looking at" : "Looked at"} ${steps.length} thing${steps.length > 1 ? "s" : ""}${live ? "…" : ""}`;
   const list = el.querySelector(".steps-list");
+  const key = steps.length + ":" + JSON.stringify(steps[steps.length - 1]);
+  if (list._key === key) return;
+  list._key = key;
   list.innerHTML = "";
   for (const s of steps) {
     const li = document.createElement("li");
@@ -535,6 +540,7 @@ function clearThread(text = "Your answer will show up here.") {
 
 function showConversationState() {
   newButton.hidden = !conversation;
+  showForm();
   fillConvId(resultId, conversation);
   // the Ask tab goes back to this conversation (from History or Settings)
   document.querySelector('.tab[data-view="ask"]').href = address(conversation);
@@ -695,6 +701,24 @@ newButton.addEventListener("click", () => {
 });
 
 // ---------- opening a conversation (from History, or a reload) ----------
+
+// Hide settings: the form on the left goes, so an open conversation (its stories and log) has the whole width. Remembered
+// (the user, 2026-11-29). With no conversation open the form always shows: there'd be nothing else.
+const formToggle = document.getElementById("form-toggle");
+let formHidden = localStorage.getItem("codeai-hide-form") === "1";
+function showForm() {
+  const hidden = formHidden && !!conversation;
+  document.getElementById("view-ask").classList.toggle("form-hidden", hidden);
+  formToggle.hidden = !conversation;
+  formToggle.textContent = hidden ? "Show settings" : "Hide settings";
+  formToggle.setAttribute("aria-expanded", String(!hidden));
+}
+formToggle.addEventListener("click", () => {
+  formHidden = !formHidden;
+  localStorage.setItem("codeai-hide-form", formHidden ? "1" : "0");
+  showForm();
+  if (!formHidden && matchMedia("(max-width: 799px)").matches) form.scrollIntoView();
+});
 
 // Advanced shows more: its extra Thinking levels, the Time limit and Work in a new worktree. On Standard those are
 // hidden, and a question gets the default limit (20 minutes) and no worktree.
