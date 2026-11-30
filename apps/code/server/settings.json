@@ -49,8 +49,8 @@
   "_after_budget": "When a split task uses up its thinking budget. write: the research's tools stop answering, and it gets this many more thinking tokens to write the stories. turn: a story gets this many each turn from there on. (Other questions: thinking is turned off.)",
   "after_budget": {"write": 4000, "turn": 1000},
 
-  "_fix_turns": "When Code AI's final check (the build, then the tests the task's Done when names) fails after the work is done: the most turns the model gets to fix it, each followed by the whole check again. It stops sooner when a turn changes no file. A fix turn can't delete or move files.",
-  "fix_turns": 3,
+  "_fix_turns": "When Code AI's final check (the build, then the tests the task's Done when names) fails after the work is done: the most turns the model gets to fix it, each followed by the whole check again. It stops sooner when a turn changes no file. A fix turn can't delete or move files, and can't change a test file (by a tool or a command): the code is fixed, or the model calls needs_you. Still failing after them: the task is put on hold for you, not failed.",
+  "fix_turns": 2,
   "_story_retries": "With research (split tasks): a story that runs out of its time gets this many more goes (1 or 0), each with the story's time again, told what's changed so far. Still out of time: the run stops there.",
   "story_retries": 1,
 

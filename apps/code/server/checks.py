@@ -70,7 +70,7 @@ def for_folder(folder: str) -> list[dict]:
 REMAKEABLE = ("build", "build-[^/]*", "__pycache__", "\\.pytest_cache", "\\.cache", "node_modules", "dist", "out")
 
 
-def _profile(work: Path, own: bool = False) -> str:
+def _profile(work: Path, own: bool = False, lock_tests: bool = False) -> str:
     """The sandbox (macOS sandbox-exec, enforced by the system): everything as usual, except
       - writing anywhere but the work folder (and the system's temporary and cache folders);
       - deleting or moving away files in the work folder, but for build and cache folders (REMAKEABLE);
@@ -97,6 +97,16 @@ def _profile(work: Path, own: bool = False) -> str:
   (require-all
 {keep_temp}
     (require-not (regex #"^{root}/(.*/)?({remakeable})(/|$)"))))"""
+    # lock_tests (a fix turn: tools.lock_tests): no command may write a test file either (sed, a script), outside the
+    # build folders, where the tests' own programs are made
+    tests = "" if not lock_tests else f"""(deny file-write*
+  (require-all
+    (require-any
+      (regex #"^{root}/(.*/)?[Tt]ests?/")
+      (regex #"^{root}/.*[a-z0-9]Tests?\\.[A-Za-z0-9]+$")
+      (regex #"^{root}/(.*/)?test_[^/]*$")
+      (regex #"^{root}/.*_test\\.[A-Za-z0-9]+$"))
+    (require-not (regex #"^{root}/(.*/)?({remakeable})(/|$)"))))"""
     return f"""(version 1)
 (allow default)
 (deny network*)
@@ -108,6 +118,7 @@ def _profile(work: Path, own: bool = False) -> str:
     (require-not (literal "/dev/tty"))
     (require-not (literal "/dev/dtracehelper"))))
 {unlink}
+{tests}
 {private}
 (deny file-read* file-write* (subpath {quote(work / ".git")}))
 (deny process-exec (regex #"/git(-[a-z-]+)?$"))
@@ -203,7 +214,7 @@ def needs_you(command: str) -> str:
     return ""
 
 
-def run_command(work: str, command: str, timeout: int = DEFAULT_TIMEOUT) -> tuple[str, str]:
+def run_command(work: str, command: str, timeout: int = DEFAULT_TIMEOUT, lock_tests: bool = False) -> tuple[str, str]:
     """A command the model chose (Can run commands), in the work folder, in the same sandbox as the checks.
     Returns (output for the model, a short summary)."""
     command = (command or "").strip()
@@ -222,7 +233,7 @@ def run_command(work: str, command: str, timeout: int = DEFAULT_TIMEOUT) -> tupl
             timeout = BUILD_TIMEOUT   # (a build or tests: longer; the time limit doesn't count it either)
         from . import worktrees   # (a new worktree's background build: this one waits for it, not races it)
         waited = worktrees.wait_prebuild(work)
-    passed, output = _sandboxed(Path(work).resolve(), command, timeout)
+    passed, output = _sandboxed(Path(work).resolve(), command, timeout, lock_tests=lock_tests)
     if not passed:
         # (a test run by hand that has a check of its own: the check has fewer limits, and is the one that counts)
         named = [w for w in dict.fromkeys(re.findall(r"[A-Za-z0-9_.\-]+", command))
@@ -237,10 +248,10 @@ def run_command(work: str, command: str, timeout: int = DEFAULT_TIMEOUT) -> tupl
             f"{short}: {'worked' if passed else 'failed'}")
 
 
-def _sandboxed(folder: Path, command: str, timeout: int, own: bool = False) -> tuple[bool, str]:
+def _sandboxed(folder: Path, command: str, timeout: int, own: bool = False, lock_tests: bool = False) -> tuple[bool, str]:
     """Run command with zsh in folder, inside the sandbox (_profile). (worked, output: its end if it's long)."""
     with tempfile.NamedTemporaryFile("w", suffix=".sb", delete=False) as f:
-        f.write(_profile(folder, own))
+        f.write(_profile(folder, own, lock_tests))
         profile = f.name
     try:
         proc = subprocess.Popen(

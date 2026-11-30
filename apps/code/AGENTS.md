@@ -61,8 +61,12 @@ python3 start.py            # makes .venv, installs requirements, starts on port
     time limit that ends everything it started. Keep these limits in the sandbox, not in the prompt.
   - **After the work** (`server/jobs.py`): Code AI builds and runs the tests the task's Done when names, with up to
     `fix_turns` turns to fix what fails. What changed is read from Git by Code AI itself (`worktrees.changed`), so
-    work done with a command counts too. Tests left checking less are flagged, and `restore_file` lets the model put
-    a file back as it was.
+    work done with a command counts too. `restore_file` lets the model put a file back as it was.
+  - **Tests aren't bent to pass:** a fix turn can't change a test file (its tools refuse, and the sandbox refuses a
+    command's write: `tools.lock_tests`). A check taken out, or one changed only in a number or a comparison, is
+    listed for the user (`jobs._rule_changes`). The model's way out is `needs_you`. Any of these, or a final check
+    still failing after its fix turns, puts the task on hold (`hold`: "Needs you"), not failed and not done. Keep
+    this in the code: a sentence in the prompt didn't hold.
 - **Mac first.** It runs models with MLX, on Apple silicon.
 - **Phone first** for the page: every screen works at 375px wide; big tap targets, 16px inputs. Check desktop too.
 - **No browser pop-ups** (`alert`, `confirm`, `prompt`). Ask and tell inside the page.

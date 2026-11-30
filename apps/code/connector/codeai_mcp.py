@@ -447,7 +447,8 @@ TOOLS = [
          "start": {"type": "boolean", "description": "Start working through the queue now (default false: it waits "
                    "for codeai_tasks_go or the user's Go)."}}}},
     {"name": "codeai_tasks", "function": tasks_list,
-     "description": "The Task queue: every task in order, its state (queued, running, done, failed, stopped), "
+     "description": "The Task queue: every task in order, its state (queued, running, done, failed, stopped, or hold: it needs the "
+                    "user, e.g. it stopped to ask, or changed what a test checks; its message says why), "
                     "where it works, its plan's progress, and its conversation id (codeai_history shows the answer).",
      "inputSchema": {"type": "object", "properties": {}}},
     {"name": "codeai_tasks_go", "function": tasks_go,

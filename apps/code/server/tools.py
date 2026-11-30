@@ -450,7 +450,36 @@ class Changes:
         return [{k: f[k] for k in keys if k in f} for f in self.files]
 
 
+# A test file, by its path: in a test or tests folder, or named fooTest.cpp, foo_test.py, test_foo.py, foo.spec.js.
+TEST_FILE = re.compile(r"(?i:(^|[/_.\-])tests?([/_.\-]|$)|_spec\.|\.spec\.)|[a-z0-9]Tests?\.\w+$")
+
+
+def lock_tests(on: bool) -> None:
+    """While on (a fix turn after a failed final check: jobs._final_fix), test files can't be changed, by an edit tool
+    or by a command. The user, 2026-11-30: a failing driveTest was "fixed" by halving what its checks asked for. A test
+    may be updated while the work is done; once it has failed, the code is fixed, or the user is asked."""
+    _scope.tests_locked = bool(on)
+
+
+def tests_locked() -> bool:
+    return bool(getattr(_scope, "tests_locked", False))
+
+
+def is_test(path) -> bool:
+    work = _work()
+    path = Path(path)
+    name = str(path.relative_to(work)) if work is not None and work in path.parents else str(path)
+    return bool(TEST_FILE.search(name)) and "build" not in Path(name).parts
+
+
+TESTS_LOCKED = ("{name} is a test, and a test can't be changed in a fix turn: fix the code it tests, so it passes as it "
+                "is. If you're sure the test itself is wrong, or the task can't be done without changing what it checks, "
+                "call needs_you and say why: the user decides.")
+
+
 def _check_writable(path: Path) -> None:
+    if tests_locked() and is_test(path):
+        raise ToolError(TESTS_LOCKED.format(name=_show(path)))
     if path.name in GIT_FILES:
         raise ToolError(f"{path.name} belongs to Git: it's never changed (the user does everything with Git).")
     if any(part in NO_WRITE for part in path.parts):
@@ -747,6 +776,14 @@ MOVE_DEFINITION = _tool(
     "file. It doesn't change what refers to the file: update those yourself.",
     {"path": _PATH, "new_path": {"type": "string", "description": "Where it goes: the new path, its new name"}},
     ["path", "new_path"])
+NEEDS_DEFINITION = _tool(
+    "needs_you", "Stop and hand this to the user, when going on would mean forcing it: you can't find the cause; the "
+    "only way to make a test pass is to change what it checks; the task asks for something that can't be done as "
+    "written, or that you think is wrong; or you'd have to touch something you were told to leave. Say what's wrong, "
+    "what you found, and the choices you see. The task is put on hold for them (not failed), with your work kept. "
+    "Better than a pass you had to bend a rule for.",
+    {"what": {"type": "string", "description": "What's wrong, what you found (files and lines), and the choices you "
+                                                "see, with the one you'd pick"}}, ["what"])
 EDITOR_DEFINITION = _tool("open_editor", "Open an existing text file in the user's live editor. "
                           "Use read_file separately for its contents.", {"path": _PATH}, ["path"])
 CHECK_DEFINITION = _tool(
@@ -782,7 +819,8 @@ def run_command(command: str, timeout: int = checks.DEFAULT_TIMEOUT) -> tuple[st
         raise ToolError("Commands need a work folder (pick one on the page).")
     try:
         # (5 s to an hour: whatever it asks, a stuck command can't hold the question up for longer)
-        return checks.run_command(work[0]["path"], command, max(5, min(int(timeout or 300), checks.MOST_SECONDS)))
+        return checks.run_command(work[0]["path"], command, max(5, min(int(timeout or 300), checks.MOST_SECONDS)),
+                                  lock_tests=tests_locked())
     except checks.CheckError as err:
         raise ToolError(str(err))
 

@@ -418,6 +418,7 @@ select.text-input { appearance: auto; }
 .chip { display: inline-block; flex: none; width: auto; font-size: 0.8rem; padding: 3px 10px; border-radius: 999px; background: var(--note-bg); color: var(--muted); white-space: nowrap; }
 .chip.is-done { color: #8fdc9a; }
 .chip.is-failed, .chip.is-error { color: #ff9b9b; }
+.chip.is-hold { color: #ffd166; font-weight: 600; }
 .chip.is-unchanged, .chip.is-stopped, .chip.is-paused, .chip.is-undone { color: #f2c57c; }
 .chip.is-working, .chip.is-reviewing, .chip.is-running { color: var(--text); background: var(--accent); }
 .progress { height: 8px; border-radius: 4px; background: var(--note-bg); overflow: hidden; margin: 8px 0; }
@@ -666,6 +667,7 @@ button.task-main { cursor: pointer; }
 .tasks-count.is-done strong { color: #8fdc9a; }
 .tasks-count.is-failed strong { color: #ff9b9b; }
 .tasks-count.is-stopped strong { color: #f2c57c; }
+.tasks-count.is-hold strong { color: #ffd166; }
 .tab-badge { display: inline-block; min-width: 1.4em; padding: 0 6px; margin-left: 4px; border-radius: 999px;
   background: var(--accent); color: #fff; font-size: 0.75rem; line-height: 1.4em; text-align: center; vertical-align: middle; }
 

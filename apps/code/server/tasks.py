@@ -8,7 +8,9 @@ time-limit rule (jobs.py) and its plan box, and opens on the Ask tab like any ot
 The list is kept in task-queue/tasks.json (git-ignored), saved on every change. A task that was going when Code AI
 stopped shows as stopped; Go starts it again.
 
-A task's state: queued (to do), running, done, failed (it couldn't start, or the answer failed), stopped.
+A task's state: queued (to do), running, done, failed (it couldn't start, or the answer failed), stopped, or hold
+(needs you: it stopped to ask, changed what a test checks, or its final check still fails after its fix turns; its
+work is kept, and the queue goes on to the next task).
 """
 
 import json
@@ -23,7 +25,7 @@ FIELDS = {"prompt": "", "model": "", "thinking": "", "limit_minutes": 20, "folde
           "plan_minutes": 8, "research_model": "", "one_conversation": False,
           "research_thinking": "", "story_minutes": 0}
 DEFAULT_THINKING = "medium"   # the user, 2026-11-28: tasks run unattended, so thinking has a budget unless one says
-EDITABLE = ("queued", "stopped", "failed")
+EDITABLE = ("queued", "stopped", "failed", "hold")
 
 _lock = threading.RLock()
 _tasks: list[dict] = []
@@ -272,7 +274,7 @@ def pickup(task_id: str, data: dict) -> dict:
             notes[str(k)] = step.get("note") or jobs._tail(said.get(k, ""), 2000)
         before = ""
         step = old[start - 1] if start <= len(old) else {}
-        if step.get("state") in ("failed", "out of time", "stopped"):   # (what went wrong there last time)
+        if step.get("state") in ("failed", "out of time", "stopped", "needs you"):   # (what went wrong there last time)
             before = step.get("report") or ("It was stopped or cut off partway. The end of what it said:\n"
                                             + jobs._tail(said.get(start, ""), 2500))
             files = sorted({c.get("path", "") for c in changes if c.get("path")})
@@ -352,6 +354,8 @@ def _run():
             time.sleep(2)
         with _lock:
             state = {"done": "done", "stopped": "stopped"}.get(final["status"], "failed")
+            if state == "done" and final.get("hold"):
+                state = "hold"   # (finished, but it's the user's to look at: jobs._answer says why)
             task.update(state=state, message=final.get("message", ""), finished=time.time(),
                         final_check=final.get("final_check"))
             _save()

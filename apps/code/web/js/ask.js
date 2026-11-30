@@ -333,6 +333,7 @@ export function stepText(s) {
   if (s.tool === "retry") return `Tried a turn again`;
   if (s.tool === "cut") return `Out of turns`;
   if (s.tool === "clock") return `Time check`;
+  if (s.tool === "needs_you") return `Stopped to ask you`;
   if (s.tool === "room") return `Made room in the conversation`;
   if (s.tool === "nothing") return `No file changed`;
   if (s.tool === "final_fix") return `Fix turn after the final check`;

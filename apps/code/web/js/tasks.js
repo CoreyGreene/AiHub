@@ -18,8 +18,10 @@ let folder = "";         // the pop-up's work folder
 let timer = 0;
 let shown = false;
 
-const STATE = { queued: "To do", running: "Working", done: "Done", failed: "Failed", stopped: "Stopped" };
-const CHIP = { queued: "", running: "is-running", done: "is-done", failed: "is-failed", stopped: "is-stopped" };
+const STATE = { queued: "To do", running: "Working", done: "Done", failed: "Failed", stopped: "Stopped",
+  hold: "Needs you" };
+const CHIP = { queued: "", running: "is-running", done: "is-done", failed: "is-failed", stopped: "is-stopped",
+  hold: "is-hold" };
 
 async function api(path, method = "GET", body) {
   const res = await fetch(path, {
@@ -73,7 +75,7 @@ function draw(data) {
   $("tasks-state").textContent = data.running ? "Working" : left ? `${left} to do` : data.tasks.length ? "All done" : "";
   $("tasks-state").className = `chip ${data.running ? "is-running" : ""}`;
   data.tasks.forEach((t, i) => list.append(row(t, i, data.tasks.length)));
-  finished = data.tasks.filter((t) => ["done", "failed", "stopped"].includes(t.state)).map((t) => t.id);
+  finished = data.tasks.filter((t) => ["done", "failed", "stopped", "hold"].includes(t.state)).map((t) => t.id);
   $("tasks-clear").hidden = !finished.length;
   $("tasks-clear").textContent = `Clear finished (${finished.length})`;
   removable = data.tasks.filter((t) => t.state !== "running").map((t) => t.id);
@@ -86,7 +88,7 @@ function draw(data) {
 function showCounts(data) {
   const n = (state) => data.tasks.filter((t) => t.state === state).length;
   const counts = [["In queue", n("queued"), "queued"], ["Working", n("running"), "running"], ["Done", n("done"), "done"],
-    ["Failed", n("failed"), "failed"], ["Stopped", n("stopped"), "stopped"]];
+    ["Needs you", n("hold"), "hold"], ["Failed", n("failed"), "failed"], ["Stopped", n("stopped"), "stopped"]];
   const box = $("tasks-counts");
   box.innerHTML = "";
   for (const [label, count, state] of counts) {
@@ -206,10 +208,10 @@ function row(t, index, count) {
       await act(() => api(`api/tasks/${t.id}/again`, "POST"));
     }, "Run it from the start instead: new research, then every story"));
   }
-  if (["done", "failed", "stopped"].includes(t.state) && t.conversation && (t.research_model || t.resume)) {
+  if (["done", "failed", "stopped", "hold"].includes(t.state) && t.conversation && (t.research_model || t.resume)) {
     actions.append(button("Pick up", () => openPickup(t), "Carry on from its research: no new research, from the story you pick"));
   }
-  if (["done", "failed", "stopped"].includes(t.state) && t.conversation) {
+  if (["done", "failed", "stopped", "hold"].includes(t.state) && t.conversation) {
     actions.append(button("Run again", async () => {
       await act(() => api(`api/tasks/${t.id}/again`, "POST"));
     }));

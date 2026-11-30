@@ -258,8 +258,6 @@ def _answer(job_id: str, job: dict):
                          "It shows one file at a time. Read it separately before making changes.")
         if job["editor_path"]:
             instructions += f"\nThe user has this file open in the editor: {json.dumps(job['editor_path'])}."
-    messages = [{"role": "system", "content": instructions}]
-    messages += job["messages"] if job["messages"] is not None else _conversation(job["conversation"])
     definitions = tools.DEFINITIONS + (tools.EDIT_DEFINITIONS if job["can_edit"] else []) + (
         [tools.DELETE_DEFINITION, tools.MOVE_DEFINITION] if job["can_delete"] else [])
     if has_editor:
@@ -268,6 +266,17 @@ def _answer(job_id: str, job: dict):
         definitions = definitions + [tools.CHECK_DEFINITION]
     if job.get("can_run"):
         definitions = definitions + [tools.COMMAND_DEFINITION]
+    if job["can_edit"] and job["messages"] is None:   # (a way out that isn't forcing it: the task goes on hold)
+        definitions = definitions + [tools.NEEDS_DEFINITION]
+        instructions += (
+            "\nIf you can't finish this properly, don't force it: call needs_you. That's when you can't find the "
+            "cause, when the only way to make a test pass would be to change what it checks (its numbers, its "
+            "comparisons, what it sets up), when the request can't be done as written or looks wrong to you, or when "
+            "you'd have to touch something you were told to leave. A test may be updated for a change the request asks "
+            "for (a new name, a thing that's gone); it's never made easier to pass. needs_you puts the task on hold "
+            "for the user with your work kept, which is a good outcome; a pass got by bending a rule is not.")
+    messages = [{"role": "system", "content": instructions}]
+    messages += job["messages"] if job["messages"] is not None else _conversation(job["conversation"])
     earlier = notebook.earlier_turns(job["conversation"]) if job["messages"] is None else 0
     if earlier:   # a follow-up: its notes from the earlier turns, a tool to read them (notes.py)
         definitions = definitions + [notebook.DEFINITION]
@@ -315,11 +324,12 @@ def _answer(job_id: str, job: dict):
         _save_answer(job, "stopped")
         return
     checked = _final_check(job_id, job, question)
-    turns, notes = max(0, int(settings.get().get("fix_turns", 3))), []
+    turns, notes, fixed = max(0, int(settings.get().get("fix_turns", 2))), [], 0
     for turn in range(1, turns + 1):
-        if not (checked and not checked["passed"] and finish not in ("unable", "stopped", "lost")
-                and not job["stop"].is_set()):
+        if not (checked and not checked["passed"] and finish not in ("unable", "stopped", "lost", "asked")
+                and not job["stop"].is_set() and not job.get("needs_you")):
             break
+        fixed = turn   # (how many fix turns it had)
         # (the work's all done, and the final check failed: a turn to fix it, then the check again; up to fix_turns of
         # them while each one changes something. 2026-11-30: with one, a broken build used it up, and the test failures
         # found once it built got none)
@@ -336,7 +346,7 @@ def _answer(job_id: str, job: dict):
             break
     empty = [n for n, x in enumerate((job.get("plan") or {}).get("steps") or [], 1) if x.get("empty")]
     if job.get("tests_note") and not job["stop"].is_set():
-        _say(job_id, "\n\n> ⚠ **Its tests check less than before. Look at these before trusting a pass:**\n> - "
+        _say(job_id, "\n\n> ⚠ **It changed what these tests check. Look at each before trusting a pass:**\n> - "
              + "\n> - ".join(job["tests_note"]))
     if _claims_changes(job):   # (2026-11-28: one said "I modified main.cpp" after 12 failed edits)
         _say(job_id, "\n\n> ⚠ **It says it changed files, but no file was changed.** Its edits failed: check the "
@@ -346,6 +356,8 @@ def _answer(job_id: str, job: dict):
         _update(job_id, message="It was cut off before it said it was finished (see its steps): check its work.")
     elif finish == "length":
         _update(job_id, message="It ran out of room (the longest answer is max_tokens in settings.json).")
+    elif finish == "asked":
+        pass   # (its own message, below: on hold)
     elif finish == "unable" and (job.get("plan") or {}).get("kind") == "stories":
         steps = job["plan"].get("steps") or []   # (a story failed its checks: not the time limit)
         bad = next((i for i, x in enumerate(steps) if x.get("state") == "failed"), None)
@@ -362,8 +374,22 @@ def _answer(job_id: str, job: dict):
     elif empty:
         _update(job_id, message="Stor" + ("y " if len(empty) == 1 else "ies ") + ", ".join(map(str, empty))
                 + " changed no file: check that nothing was left out.")
-    elif job.get("tests_note"):
-        _update(job_id, message="Its tests check less than before (see the end of the answer): look before you trust it.")
+    # On hold, for the user (the user, 2026-11-30: not failed, and not passed off as done): it asked for them, a test's
+    # rule was changed, or the final check still fails after its fix turns. tasks.py shows the task as "needs you".
+    hold = ""
+    if job.get("needs_you"):
+        hold = "It stopped to ask you: " + " ".join(job["needs_you"].split())[:300]
+    elif job.get("tests_note") and not job["stop"].is_set():
+        hold = ("It changed what a test checks (see the end of the answer): yours to approve"
+                + ("." if not checked or checked["passed"] else ", and the final check fails too."))
+    elif checked and not checked["passed"] and fixed:
+        hold = (f"The final check still fails after {fixed} fix turn{'' if fixed == 1 else 's'}: " + ", ".join(
+            r["name"] for r in checked["results"] if not r["passed"]) + ". It's left for you.")
+    if hold:
+        with _lock:
+            job["hold"] = hold
+        _update(job_id, message=hold)
+        _say(job_id, "\n\n---\n**On hold for you.** " + hold + " Its work is kept in the folder as it is.")
     _update(job_id, status="done")
     _save_answer(job, "done")
 
@@ -427,37 +453,78 @@ def _touched(job: dict) -> list[str]:
     return sorted(out)
 
 
-TEST_FILE = re.compile(r"(?i:(^|[/_.\-])tests?([/_.\-]|$)|_spec\.|\.spec\.)|[a-z0-9]Tests?\.\w+$")
+TEST_FILE = tools.TEST_FILE
 ASSERTION = re.compile(r"\b\w*(assert|expect|check|require|verify|should)\w*\s*\(", re.I)
+NUMBER = re.compile(r"(?<![\w.])-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?[fFuUlL]*\b")
+COMPARE = re.compile(r"<=|>=|==|!=|<|>")
+COMMENT = re.compile(r"/\*.*?\*/|/\*.*$|//.*$")
+STRING = re.compile(r'"(?:\\.|[^"\\])*"')
+
+
+def _code(line: str) -> str:
+    """A line's code: no comments, no text in "quotes", spaces evened out."""
+    return " ".join(STRING.sub('""', COMMENT.sub("", line)).split())
+
+
+def _shape(line: str) -> str:
+    """A line's code with every number and comparison blanked: two lines of one shape differ only in those."""
+    return COMPARE.sub("?", NUMBER.sub("N", _code(line)))
+
+
+def _rule_changes(name: str, before: str, after: str) -> list[str]:
+    """Between two texts of one test file: its checks taken out, and its lines that are the same but for a number or
+    a comparison (see _tests_weaker)."""
+    out = []
+    old, new = before.splitlines(), after.splitlines()
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        if tag not in ("replace", "delete"):
+            continue
+        added = new[j1:j2]
+        for k, line in enumerate(old[i1:i2], i1 + 1):
+            if not _code(line):
+                continue
+            check = bool(ASSERTION.search(_code(line)))
+            twin = next((a for a in added if _shape(a) == _shape(line) and _code(a) != _code(line)), None)
+            if twin is not None:
+                out.append(f"{name} line {k}, {'a check' if check else 'what a test sets up'}: "
+                           f"`{_code(line)[:120]}` is now `{_code(twin)[:120]}`")
+            elif check and not any(ASSERTION.search(_code(a)) for a in added):
+                out.append(f"{name} line {k}, a check taken out: `{_code(line)[:120]}`")
+    return out
 
 
 def _tests_weaker(job: dict, question: str) -> list[str]:
-    """Test files this job left checking less than the last commit did: one deleted that the request doesn't name, or
-    one with fewer checking lines (assert, expect, check, require...). For the user to look at, and the fix turns to be
-    told: the prompt alone ("don't weaken a test") is all that stood in the way of a pass got by removing a check."""
+    """What this job changed in the rules of the tests, against the last commit, for the user to approve (the task is
+    put on hold when there's any) and the fix turns to be told:
+      - a test file deleted that the request doesn't name;
+      - a check taken out (a line with assert, expect, check, require... gone, and none put in its place);
+      - a check, or a line that sets a test up, that's the same but for a number or a comparison (2026-11-30: a failing
+        driveTest was made to pass by "> 0.5" becoming "> 0.25" and its speeds going from 20 to 28: as many checks as
+        before, so counting them saw nothing).
+    A test updated for what the request changes (a name, a thing that's gone) has other differences, and isn't listed.
+    It can't tell a number the request did ask to change: that's the user's to say."""
     work = job.get("work_folder", "")
     now, began = _tree(job), job.get("tree_began") or {}
     if not work or now is None:
         return []
-    count = lambda text: sum(1 for l in (text or "").splitlines() if ASSERTION.search(l))
+    count = lambda text: sum(1 for l in (text or "").splitlines() if ASSERTION.search(_code(l)))
     out = []
     for name in sorted(now):
-        if now.get(name) == began.get(name) or not TEST_FILE.search(name):
+        if now.get(name) == began.get(name) or not TEST_FILE.search(name) or "build" in name.split("/"):
             continue
         before = worktrees.committed(work, name)
-        if before is None or not count(before):
+        if before is None:
             continue
         if now[name] == "":
-            if os.path.splitext(os.path.basename(name))[0].lower() not in (question or "").lower():
+            if count(before) and os.path.splitext(os.path.basename(name))[0].lower() not in (question or "").lower():
                 out.append(f"{name} was deleted ({count(before)} checks), and the request doesn't name it.")
             continue
         try:
-            after = count(open(os.path.join(work, name), encoding="utf-8", errors="replace").read())
+            after = open(os.path.join(work, name), encoding="utf-8", errors="replace").read()
         except OSError:
             continue
-        if after < count(before):
-            out.append(f"{name}: {count(before)} checking lines before, {after} now.")
-    return out
+        out += _rule_changes(name, before, after)
+    return out[:20] + ([f"...and {len(out) - 20} more like these."] if len(out) > 20 else [])
 
 
 def _final_fix(job_id, job, instructions, definitions, state, has_editor, question, checked, turn=1, turns=1,
@@ -483,20 +550,25 @@ def _final_fix(job_id, job, instructions, definitions, state, has_editor, questi
     state.update(then="refill")
     text = (f"{question}\n\n(The work on this task is done: its changes are already in the folder. Files changed: "
             f"{', '.join(changed) or 'none'}.\n\nCode AI's final check failed:\n\n{job.get('final_report', '')}"
-            "\n\nFind why and fix it. Don't remove, weaken, skip or hard-code any test or check to make it pass: fix "
-            "the cause. Run the failing checks again (run_check) to see them pass, then every test the request's Done when "
-            "names (a failed build means none has run yet). Then finish with a short note of "
-            "what was wrong and what you fixed.)")
+            "\n\nFind why and fix it, in the code the tests test. The test files can't be changed now: they're "
+            "locked for this turn, for your tools and your commands alike. Run the failing checks again (run_check) to "
+            "see them pass, then every test the request's Done when names (a failed build means none has run yet). "
+            "Then finish with a short note of what was wrong and what you fixed. If the cause isn't yours to fix, or "
+            "you're sure a test itself is wrong, or the only way through is to change what a test checks, call "
+            "needs_you and say so: the user decides.)")
     if job.get("tests_note"):
-        text += ("\n\n(Code AI also found tests that check less than before your work. Unless the request asks for "
-                 "that, put the checks back and make the code pass them:\n- " + "\n- ".join(job["tests_note"]) + ")")
+        text += ("\n\n(Code AI also found that the work changed what these tests check. Unless the request asks for "
+                 "exactly that, restore_file puts a test back as it was, and then the code has to pass it:\n- "
+                 + "\n- ".join(job["tests_note"]) + ")")
     if notes:
         text += ("\n\n(This is " + which + ". What the earlier ones said they did, which wasn't enough; don't just "
                  "do the same again:\n" + "\n".join(notes) + ")")
+    tools.lock_tests(True)
     try:
         finish = _talk(job_id, job, m, [{"role": "system", "content": instructions}, {"role": "user", "content": text}],
                        definitions, state, has_editor, time.time() + job["limit"] * 60, capped=False)
     finally:
+        tools.lock_tests(False)
         job["can_delete"] = was
     if finish in ("stopped", "lost") or job["stop"].is_set():
         return None
@@ -709,6 +781,9 @@ def _rescue(job_id, job, m, instructions, definitions, state, has_editor, questi
         done.append(f"Step {n}: {_tail(job['answer'][before:], 2000) or '(no note)'}")   # (its closing note: the end)
         if finish in ("stopped", "lost"):
             _set_plan(job_id, step=n, state="stopped", phase="stopped")
+            return finish
+        if finish == "asked":   # (it handed the task to the user: the steps stop here)
+            _set_plan(job_id, step=n, state="needs you", phase="unable")
             return finish
         if finish == "time":
             _say(job_id, f"\n\n**Step {n} hit the {limit:g}-minute limit, so it stopped there: {n - 1} of "
@@ -1269,7 +1344,7 @@ def _split(job_id, job, instructions, definitions, state, has_editor, question) 
             _say(job_id, "\n\n*(No file was changed: asked to make the change, or say why none is needed.)*\n\n")
             more = _talk(job_id, job, m, msgs, definitions, state, has_editor,
                          time.time() + max(5.0, limit / 2) * 60, capped=False)
-            if more in ("stopped", "lost"):
+            if more in ("stopped", "lost", "asked"):
                 finish = more
             elif _tree(job) == tree and not NOTHING.search(job["answer"][before:]):
                 _story_mark(job_id, n, empty=True)
@@ -1280,6 +1355,12 @@ def _split(job_id, job, instructions, definitions, state, has_editor, question) 
         _story_mark(job_id, n, note=done[-1].split(": ", 1)[1])   # (kept with the plan: a pick-up later uses it)
         if finish in ("stopped", "lost"):
             _set_plan(job_id, step=n, state="stopped", phase="stopped")
+            return finish
+        if finish == "asked":   # (it handed the task to the user: the stories stop here, the work so far kept)
+            _say(job_id, f"\n\n**Story {n} stopped to ask you, so the run stops here: {n - 1} of {len(stories)} "
+                         "stories done.**")
+            _story_mark(job_id, n, report="It stopped to ask the user:\n" + (job.get("needs_you") or ""))
+            _set_plan(job_id, step=n, state="needs you", phase="unable")
             return finish
         if finish == "time":   # (the stories go in order: one that fails stops the run)
             _say(job_id, f"\n\n**Story {n} ran out of time, so the run stops here: {n - 1} of {len(stories)} "
@@ -1654,6 +1735,20 @@ def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline, ca
                     "You already made this exact call in this conversation, and nothing has changed since (look back "
                     "at its result). Don't repeat it: use what you found, ask for just the part you need, or if what "
                     "you're looking for isn't there, say so and move on."), "the same as before: skipped", True
+            elif name == "needs_you" and any(d is tools.NEEDS_DEFINITION for d in definitions):
+                what = str(_short(arguments).get("what") or "")
+                try:
+                    what = str(json.loads(arguments or "{}").get("what") or what)   # (whole: _short cuts it)
+                except (ValueError, AttributeError):
+                    pass
+                ok = bool(what.strip())
+                if ok:
+                    with _lock:
+                        job["needs_you"] = what.strip()
+                    _say(job_id, "\n\n> ✋ **It stopped to ask you:**\n> " + what.strip().replace("\n", "\n> ") + "\n")
+                result, summary = (("Noted: the task is on hold for the user, with your work kept. Stop here.",
+                                    "stopped to ask the user") if ok else
+                                   ("Say what's wrong and the choices you see, in `what`.", "nothing said"))
             elif name == "finder_search" and any(d is finder.DEFINITION for d in definitions):
                 skips["row"] = 0
                 result, summary, ok = finder.tool(job.get("work_folder", ""), arguments)
@@ -1719,6 +1814,8 @@ def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline, ca
             with _lock:
                 job["steps"].append({"tool": "clock", "arguments": {}, "ok": True,
                                      "summary": f"told it has about {max(1, round(left / 60))} minutes left"})
+        if job.get("needs_you"):
+            return "asked"   # (it handed the task to the user: this part ends here)
         if same["row"] >= 8:
             with _lock:
                 job["steps"].append({"tool": "loop", "arguments": {}, "ok": True,
