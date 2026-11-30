@@ -9,6 +9,10 @@ The user writes them, the model only picks one by name: settings.local.json "che
 
 Each runs in the work folder, in a macOS sandbox (sandbox-exec) that the operating system enforces:
   - it can write only inside the work folder (and the system's temporary and cache folders), never in its .git;
+  - a command the model chose can't delete or move files there, but for build and cache folders (the user's own
+    checks can: a test may save a file by renaming a new one over it);
+  - it can't read the files in the user's own folders (Desktop, Documents, Downloads, Pictures, Movies, Music) outside
+    the work folder;
   - it can't reach the internet;
   - it can't run git, under any path.
 A check whose command mentions git is never run. It has a time limit, and the model gets its output back.
@@ -66,7 +70,7 @@ def for_folder(folder: str) -> list[dict]:
 REMAKEABLE = ("build", "build-[^/]*", "__pycache__", "\\.pytest_cache", "\\.cache", "node_modules", "dist", "out")
 
 
-def _profile(work: Path) -> str:
+def _profile(work: Path, own: bool = False) -> str:
     """The sandbox (macOS sandbox-exec, enforced by the system): everything as usual, except
       - writing anywhere but the work folder (and the system's temporary and cache folders);
       - deleting or moving away files in the work folder, but for build and cache folders (REMAKEABLE);
@@ -78,7 +82,21 @@ def _profile(work: Path) -> str:
     keep = "\n".join(f"    (require-not (subpath {quote(p)}))" for p in [work, *temp])
     keep_temp = "\n".join(f"    (require-not (subpath {quote(p)}))" for p in temp)
     root = re.escape(str(work)).replace('"', '\\"')
+    # the user's own folders, but for the work folder: their files can't be read (2026-11-30: a model that had lost a
+    # file ran find / over the whole disk for a backup). Listing a folder still works; reading what's in a file doesn't.
+    mine = [home / d for d in ("Desktop", "Documents", "Downloads", "Pictures", "Movies", "Music")]
+    private = ("(deny file-read-data\n  (require-all\n    (require-any "
+               + " ".join(f"(subpath {quote(p)})" for p in mine)
+               + f")\n    (require-not (subpath {quote(work)}))\n    (require-not (vnode-type DIRECTORY))))")
     remakeable = "|".join(REMAKEABLE)
+    # own: one of the user's own checks (the build, a test by name). It may delete and move files in the work folder:
+    # a test that saves a file by writing a new one and renaming it over the old could never pass here otherwise
+    # (2026-11-30: inventoryTest and missionsTest failed every final check that way, on code nobody had touched). A
+    # command the model made up may not.
+    unlink = "" if own else f"""(deny file-write-unlink
+  (require-all
+{keep_temp}
+    (require-not (regex #"^{root}/(.*/)?({remakeable})(/|$)"))))"""
     return f"""(version 1)
 (allow default)
 (deny network*)
@@ -89,10 +107,8 @@ def _profile(work: Path) -> str:
     (require-not (literal "/dev/null"))
     (require-not (literal "/dev/tty"))
     (require-not (literal "/dev/dtracehelper"))))
-(deny file-write-unlink
-  (require-all
-{keep_temp}
-    (require-not (regex #"^{root}/(.*/)?({remakeable})(/|$)"))))
+{unlink}
+{private}
 (deny file-read* file-write* (subpath {quote(work / ".git")}))
 (deny process-exec (regex #"/git(-[a-z-]+)?$"))
 """
@@ -152,7 +168,7 @@ def run(work: str, name: str) -> tuple[str, str]:
         from . import worktrees   # (a new worktree's background build: wait for it, not race it)
         waited = worktrees.wait_prebuild(work)
     passed, output = _sandboxed(Path(work).resolve(), found["command"],
-                                min(int(found.get("timeout") or DEFAULT_TIMEOUT), MOST_SECONDS))
+                                min(int(found.get("timeout") or DEFAULT_TIMEOUT), MOST_SECONDS), own=True)
     head = f"Check {found['name']} ({found['command']}): {'passed' if passed else 'FAILED'}."
     return f"{waited}{head}\n{output}", f"{found['name']}: {'passed' if passed else 'failed'}"
 
@@ -207,16 +223,24 @@ def run_command(work: str, command: str, timeout: int = DEFAULT_TIMEOUT) -> tupl
         from . import worktrees   # (a new worktree's background build: this one waits for it, not races it)
         waited = worktrees.wait_prebuild(work)
     passed, output = _sandboxed(Path(work).resolve(), command, timeout)
+    if not passed:
+        # (a test run by hand that has a check of its own: the check has fewer limits, and is the one that counts)
+        named = [w for w in dict.fromkeys(re.findall(r"[A-Za-z0-9_.\-]+", command))
+                 if (c := find(work, w)) and c.get("pattern") and not gone(work, w)]
+        if named:
+            output += (f"\n(A command you run yourself can't delete or rename files in the work folder, and a test that "
+                       f"saves a file that way fails here for that alone. Run it as a check instead: run_check "
+                       f"{named[0]}.)")
     output = waited + output
     short = command if len(command) <= 60 else command[:57] + "..."
     return (f"$ {command}\n{'(it worked)' if passed else '(it failed)'}\n{output}",
             f"{short}: {'worked' if passed else 'failed'}")
 
 
-def _sandboxed(folder: Path, command: str, timeout: int) -> tuple[bool, str]:
+def _sandboxed(folder: Path, command: str, timeout: int, own: bool = False) -> tuple[bool, str]:
     """Run command with zsh in folder, inside the sandbox (_profile). (worked, output: its end if it's long)."""
     with tempfile.NamedTemporaryFile("w", suffix=".sb", delete=False) as f:
-        f.write(_profile(folder))
+        f.write(_profile(folder, own))
         profile = f.name
     try:
         proc = subprocess.Popen(

@@ -21,7 +21,7 @@ from . import asking, history, jobs, settings, worktrees
 FIELDS = {"prompt": "", "model": "", "thinking": "", "limit_minutes": 20, "folder": "", "worktree": False,
           "worktree_name": "", "can_edit": True, "can_run": True, "plan_first": False, "build_check": True,
           "plan_minutes": 8, "research_model": "", "one_conversation": False,
-          "research_thinking": ""}
+          "research_thinking": "", "story_minutes": 0}
 DEFAULT_THINKING = "medium"   # the user, 2026-11-28: tasks run unattended, so thinking has a budget unless one says
 EDITABLE = ("queued", "stopped", "failed")
 
@@ -48,6 +48,7 @@ def _load():
     except (OSError, ValueError):
         _tasks[:] = []
     for t in _tasks:
+        t.setdefault("story_minutes", settings.story_minutes())   # (added before there was one)
         if t["state"] == "running":
             t.update(state="stopped", message="Code AI stopped while it was working on this.")
     _loaded = True
@@ -70,6 +71,7 @@ def _clean(data: dict) -> dict:
         raise TaskError("Write the task first.")
     out["limit_minutes"] = max(1, min(int(out["limit_minutes"] or 20), 240))
     out["plan_minutes"] = max(0, min(int(out["plan_minutes"] or 0), 240))   # (0: a plan over the limit gets the limit)
+    out["story_minutes"] = settings.story_minutes(out["story_minutes"])
     if not out["thinking"]:
         m = settings.model(out["model"]) or (settings.models() or [{}])[0]
         if DEFAULT_THINKING in m.get("thinking", []):
@@ -242,7 +244,7 @@ def _worktree_there(task: dict) -> bool:
 def pickup(task_id: str, data: dict) -> dict:
     """Put a finished task back in the list, to carry on from its earlier research: data's stories (as given:
     the user may have changed them), from story start_at on, in the same worktree. No new research. Settings in data
-    (model, thinking, limit_minutes) replace the task's. It waits for Go."""
+    (model, thinking, story_minutes) replace the task's. It waits for Go."""
     with _lock:
         _load()
         task = _find(task_id)
@@ -276,7 +278,7 @@ def pickup(task_id: str, data: dict) -> dict:
             files = sorted({c.get("path", "") for c in changes if c.get("path")})
             if files:
                 before += "\nFiles that run changed (all its stories): " + ", ".join(files)
-        changed = {k: data[k] for k in ("model", "thinking", "limit_minutes") if data.get(k) not in (None, "")}
+        changed = {k: data[k] for k in ("model", "thinking", "story_minutes") if data.get(k) not in (None, "")}
         merged = _clean({**{k: task[k] for k in FIELDS}, **changed})
         task.update(merged, state="queued", job="", conversation="", worktree_made=task.get("worktree_made"),
                     message="", started=None, finished=None, final_check=None,
@@ -333,7 +335,7 @@ def _run():
                                    research_model=task.get("research_model", ""),
                                    one_conversation=task.get("one_conversation", False),
                                    research_thinking=task.get("research_thinking", ""),
-                                   resume=task.get("resume"))
+                                   resume=task.get("resume"), story_minutes=task.get("story_minutes", 0))
         except asking.AskError as err:
             with _lock:
                 task.update(state="failed", message=str(err), finished=time.time())

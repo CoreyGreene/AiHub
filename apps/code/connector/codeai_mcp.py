@@ -233,7 +233,8 @@ def pipeline_status(run: str = "", wait_seconds: float = 0) -> str:
 def _task_line(n: int, t: dict) -> str:
     line = f"{n}. [{t['state']}] {t['id']}: {t['prompt'].splitlines()[0][:100]}"
     where = (t.get("worktree_made") or {}).get("path") or t.get("folder") or "all folders"
-    line += f"\n   {t.get('model') or 'default model'}, {t['limit_minutes']} min, {where}"
+    takes = f"{t.get('story_minutes')} min a story" if t.get("research_model") or t.get("resume") else f"{t['limit_minutes']} min"
+    line += f"\n   {t.get('model') or 'default model'}, {takes}, {where}"
     if t.get("worktree") and not t.get("worktree_made"):
         line += f" -> worktree \"{t.get('worktree_name', '')}\" when it starts"
     if t.get("resume"):
@@ -257,8 +258,9 @@ def _task_line(n: int, t: dict) -> str:
 def task_add(prompt: str, folder: str = "", worktree: bool = False, name: str = "", model: str = "", thinking: str = "",
              limit_minutes: float = 20, can_change_files: bool = True, can_run: bool = True, start: bool = False,
              plan_first: bool = False, build_check: bool = True, plan_minutes: float = 8,
-             research_model: str = "", one_conversation: bool = False, research_thinking: str = "") -> str:
-    body = {"prompt": prompt, "folder": str(Path(folder).expanduser()) if folder else "", "worktree": bool(worktree),
+             research_model: str = "", one_conversation: bool = False, research_thinking: str = "",
+             story_minutes: float = 0) -> str:
+    body = {"story_minutes": story_minutes, "prompt": prompt, "folder": str(Path(folder).expanduser()) if folder else "", "worktree": bool(worktree),
             "worktree_name": name, "plan_first": bool(plan_first), "build_check": bool(build_check),
             "plan_minutes": plan_minutes, "research_model": research_model,
             "one_conversation": bool(one_conversation), "research_thinking": research_thinking,
@@ -307,14 +309,14 @@ def task_stories(task: str) -> str:
 
 
 def task_pickup(task: str, start_at: int = 0, stories: list | None = None, model: str = "", thinking: str = "",
-                limit_minutes: float = 0) -> str:
+                story_minutes: float = 0) -> str:
     """Back in the queue from its research: no new research, from story start_at on, in the same worktree."""
     if stories is None:
         stories = api("GET", f"/api/tasks/{task}/stories")["stories"]
     if not start_at:
         start_at = api("GET", f"/api/tasks/{task}/stories")["start_at"]
     body = {"stories": [{"title": x.get("title", ""), "detail": x.get("detail", "")} for x in stories],
-            "start_at": start_at, "model": model, "thinking": thinking, "limit_minutes": limit_minutes or None}
+            "start_at": start_at, "model": model, "thinking": thinking, "story_minutes": story_minutes or None}
     t = api("POST", f"/api/tasks/{task}/pickup", body)
     return (f"Task {t['id']} is back in the queue, picking up at story {t['resume']['start_at']} of "
             f"{len(t['resume']['stories'])} (no new research). It waits for Go.")
@@ -421,7 +423,10 @@ TOOLS = [
          "model": {**S, "description": "A model id from codeai_models; empty = the default."},
          "thinking": {**S, "description": "long / medium / short / off; empty = medium (a thinking budget of about "
                       "4,000 tokens, so it doesn't go round in circles). long only for hard reasoning."},
-         "limit_minutes": {"type": "number", "description": "Minutes before it stops to plan (default 20, 1-240)."},
+         "limit_minutes": {"type": "number", "description": "Minutes before it stops to plan (default 20, 1-240). "
+                           "Not for a split task: story_minutes is."},
+         "story_minutes": {"type": "number", "description": "With research_model: minutes each story gets, and the "
+                           "fix turn at the end (default 20, 1-240)."},
          "research_model": {**S, "description": "Split research and work: this model (e.g. qwen38-flash-next) "
                             "reads the project and writes up to 5 stories; `model` (e.g. gemma-31b) then does them in "
                             "order, and one that fails stops the run. Empty = no split."},
@@ -465,7 +470,7 @@ TOOLS = [
          "start_at": {"type": "integer", "description": "The story to start at (default: the first not done)."},
          "stories": {"type": "array", "items": {"type": "object", "properties": {"title": S, "detail": S}}},
          "model": {**S, "description": "The working model (default: the task's)."},
-         "thinking": S, "limit_minutes": {"type": "number"}}}},
+         "thinking": S, "story_minutes": {"type": "number", "description": "Minutes each story gets (default: the task's)."}}}},
     {"name": "codeai_task_remove", "function": task_remove,
      "description": "Remove a task from the Task queue (not one that's running).",
      "inputSchema": {"type": "object", "required": ["task"], "properties": {"task": {**S, "description": "Its id."}}}},

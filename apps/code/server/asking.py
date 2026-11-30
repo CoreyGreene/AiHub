@@ -20,7 +20,8 @@ def start(prompt: str, model: str = "", thinking: str = "", can_edit: bool = Fal
           can_run: bool = True, limit_minutes: float = 20, worktree: bool = False, conversation: str = "",
           source: str = "you", editor_path: str = "", worktree_name: str = "", plan_first: bool = False,
           build_check: bool = True, plan_minutes: float = 0, research_model: str = "",
-          one_conversation: bool = False, research_thinking: str = "", resume: dict | None = None) -> dict:
+          one_conversation: bool = False, research_thinking: str = "", resume: dict | None = None,
+          story_minutes: float = 0) -> dict:
     prompt = (prompt or "").strip()
     if not prompt:
         raise AskError(400, "Type a question first.")
@@ -61,10 +62,13 @@ def start(prompt: str, model: str = "", thinking: str = "", can_edit: bool = Fal
         except (tools.ToolError, OSError) as err:
             raise AskError(400, str(err)) from err
     limit = max(1.0, min(float(limit_minutes or 20), 240.0))
+    if research_model or resume:   # (split: the time limit is each story's own, Time per story)
+        limit = float(settings.story_minutes(story_minutes))
     plan = max(0.0, min(float(plan_minutes or 0), 240.0))
     conv_id = conversation or history.create(prompt, model_id)["id"]
     # every setting this question was asked with, in its record (History shows them)
-    asked = {"model": model_id, "thinking": thinking or "", "limit_minutes": limit, "can_edit": bool(can_edit),
+    asked = {"model": model_id, "thinking": thinking or "", "limit_minutes": limit,
+             "story_minutes": limit if research_model or resume else None, "can_edit": bool(can_edit),
              "can_run": bool(work and can_run), "folder": work, "build_check": bool(build_check),
              "plan_first": bool(plan_first), "plan_minutes": plan, "research_model": research_model or "",
              "research_thinking": research_thinking or "", "one_conversation": bool(one_conversation),

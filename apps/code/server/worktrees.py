@@ -111,6 +111,51 @@ def make(folder: str, name: str = "", prompt: str = "") -> dict:
     return p
 
 
+# ---------- what's different from the last commit (Code AI's own look: the model never runs git) ----------
+
+def changed(folder: str) -> dict | None:
+    """Every file under this folder's repo that differs from its last commit (changed, new or deleted), however it
+    came to (an edit tool, or a command's sed: 2026-11-30, only the edit tools' changes were counted, so work done with
+    commands got no final check): {path from the repo's top: a hash of what's there now, "" when it's gone}. None when
+    the folder isn't in a git repo."""
+    import hashlib
+    try:
+        top = Path(_git(Path(folder), "rev-parse", "--show-toplevel"))
+        p = subprocess.run(["git", "-C", str(top), "status", "--porcelain", "-z", "--untracked-files=all"],
+                           capture_output=True, text=True, errors="replace", timeout=120)
+    except (WorktreeError, OSError, subprocess.SubprocessError):
+        return None
+    if p.returncode:
+        return None
+    out, parts, i = {}, p.stdout.split("\0"), 0
+    while i < len(parts):
+        entry = parts[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        names = [entry[3:]]
+        if entry[0] in "RC" or entry[1] in "RC":   # (renamed or copied: the name it had comes next)
+            names.append(parts[i] if i < len(parts) else "")
+            i += 1
+        for name in filter(None, names):
+            file = top / name
+            try:
+                out[name] = hashlib.sha1(file.read_bytes()).hexdigest() if file.is_file() else ""
+            except OSError:
+                out[name] = ""
+    return out
+
+
+def committed(folder: str, name: str) -> str | None:
+    """A file's text in the repo's last commit (name: its path from the repo's top), or None if it wasn't there."""
+    try:
+        p = subprocess.run(["git", "-C", str(folder), "show", f"HEAD:{name}"], capture_output=True, text=True,
+                           errors="replace", timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return p.stdout if p.returncode == 0 else None
+
+
 # ---------- a new worktree's build, started at once in the background ----------
 # A fresh worktree has no build folder, and building a game from nothing takes minutes. So when Code AI makes one
 # (of a CMake project), it starts configuring and building it right away, while the model is still reading; a build the

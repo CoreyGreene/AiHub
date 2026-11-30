@@ -77,6 +77,11 @@
           <span class="limit-row"><input id="limit-minutes" class="text-input limit-input" type="number" min="1" max="240" step="1" value="20" inputmode="numeric"> minutes</span>
           <span class="hint-line">Still working after this long, it stops, makes a short plan, and does each step fresh (this long each).</span>
         </label>
+        <label class="field advanced-only" id="story-minutes-field" hidden>
+          <span class="label">Time per story</span>
+          <span class="limit-row"><input id="story-minutes" class="text-input limit-input" type="number" min="1" max="240" step="1" value="20" inputmode="numeric"> minutes</span>
+          <span class="hint-line">Each story gets this long, and so does the fix turn at the end. One that runs out of time stops the run. Builds and tests don't count.</span>
+        </label>
         <label class="field advanced-only" id="plan-limit-field">
           <span class="label">Planning time</span>
           <span class="limit-row"><input id="plan-minutes" class="text-input limit-input" type="number" min="1" max="240" step="1" value="8" inputmode="numeric"> minutes</span>
@@ -479,10 +484,15 @@
         <select id="task-thinking" class="text-input"></select>
         <span id="task-thinking-least" class="muted small" hidden>With research, this is the least each story gets: a story whose files are big gets more (15 tokens a line).</span>
       </label>
-      <label class="field">
+      <label class="field" id="task-limit-field">
         <span class="label">Time limit</span>
         <span class="limit-row"><input id="task-limit" class="text-input limit-input" type="number" min="1" max="240" step="1" value="20" inputmode="numeric"> minutes</span>
       </label>
+        <label class="field" id="task-story-minutes-field" hidden>
+          <span class="label">Time per story</span>
+          <span class="limit-row"><input id="task-story-minutes" class="text-input limit-input" type="number" min="1" max="240" step="1" value="20" inputmode="numeric"> minutes</span>
+          <span class="hint-line">Each story gets this long, and so does the fix turn at the end. One that runs out of time stops the run. Builds and tests don't count.</span>
+        </label>
       <label class="field" id="task-plan-minutes-field">
         <span class="label">Planning time</span>
         <span class="limit-row"><input id="task-plan-minutes" class="text-input limit-input" type="number" min="1" max="240" step="1" value="8" inputmode="numeric"> minutes</span>
@@ -564,7 +574,7 @@
         <span class="muted small">The least each story gets: a story whose files are big gets more (15 tokens a line).</span>
       </label>
       <label class="field">
-        <span class="label">Time limit, each story</span>
+        <span class="label">Time per story</span>
         <span class="limit-row"><input id="pickup-limit" class="text-input limit-input" type="number" min="1" max="240" step="1" value="20" inputmode="numeric"> minutes</span>
       </label>
       <p id="pickup-error" class="error-line" role="status" hidden></p>
@@ -580,7 +590,7 @@
       <button id="research-cancel" type="button" class="button small-button">Cancel</button>
     </div>
     <p class="muted small">What the research model is told when the work is split. <code>{question}</code> is the
-      request, <code>{most}</code> the most stories (10), <code>{testing}</code> how a story is checked. Used by Ask,
+      request, <code>{most}</code> the most stories (5), <code>{testing}</code> how a story is checked. Used by Ask,
       the Task queue and Claude's tasks alike.</p>
     <textarea id="research-text" rows="18" spellcheck="false"></textarea>
     <p id="research-note" class="hint-line"></p>

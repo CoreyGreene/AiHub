@@ -25,6 +25,11 @@ def get() -> dict:
     return data
 
 
+def story_minutes(asked=0) -> int:
+    """The minutes a story gets: what was asked for (1 to 240), else the setting's."""
+    return max(1, min(int(asked or 0) or int(get().get("story_minutes") or 20), 240))
+
+
 def folder(key: str) -> Path:
     """A folder from the settings, e.g. folder("history_dir"), made if missing."""
     path = (ROOT / get()[key]).resolve()

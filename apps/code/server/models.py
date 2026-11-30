@@ -236,6 +236,10 @@ def _start(model_id: str, m: dict, on_stage) -> None:
         command = [python, "-m", "mlx_vlm.server", "--model", m["path"], "--host", "127.0.0.1", "--port", str(port),
                    *m.get("server_args", [])]
         env = {**env, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
+        # what it read stays in memory, so a turn reads only what's new (2026-11-30: without it, a run spent 38 of its
+        # 72 minutes rereading its own conversation). In memory only: mlx-vlm would also write it to the disk.
+        env.update(APC_ENABLED="1" if s.get("vlm_reuse") else "0", APC_DISK_ENABLED="0",
+                   APC_CHECKPOINT_ENTRIES=str(s["prompt_cache_size"]))
     else:
         command = [sys.executable, "-m", "server.model_server", "--model", m["path"], "--host", "127.0.0.1",
                    "--port", str(port), "--prompt-cache-size", str(s["prompt_cache_size"]), *m.get("server_args", [])]
@@ -266,6 +270,9 @@ def _vlm(m: dict) -> bool:
     return m.get("server") == "mlx_vlm"
 
 
+vlm = _vlm
+
+
 SAMPLING_KEYS = ("temperature", "top_p", "top_k", "min_p", "repetition_penalty", "presence_penalty")
 _sampling: dict[str, dict] = {}
 
@@ -286,7 +293,7 @@ def sampling(m: dict) -> dict:
 
 
 def stream(model_id: str, messages: list[dict], template: dict, stop: threading.Event, tools: list | None = None,
-           cut=lambda: False):
+           cut=lambda: False, extra: dict | None = None):
     """Ask that model (loaded with ensure()), marked busy meanwhile so let_go() leaves it. Yields ("thinking", text), ("answer", text) and ("tool", call) pieces as they come,
     then ("finish", reason). template: settings for the model's chat template (its thinking level). Stops early
     when `stop` is set (finish "stopped"), or when cut() says so (finish "budget": its thinking budget is used up)."""
@@ -296,6 +303,7 @@ def stream(model_id: str, messages: list[dict], template: dict, stop: threading.
         "stream": True,
         "chat_template_kwargs": template,
         **sampling(settings.model(model_id) or {}),
+        **(extra or {}),   # (this turn's own, over them: jobs' presence penalty after a loop)
     }
     if tools:
         body["tools"] = tools

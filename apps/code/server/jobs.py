@@ -8,6 +8,7 @@ A bulk item (bulk.py) is a job too, with no conversation: it brings its own fres
 before it), the one folder its tools may see, and on_done, called with its result instead of saving it in History.
 """
 
+import collections
 import difflib
 import itertools
 import json
@@ -19,7 +20,7 @@ import time
 import traceback
 import uuid
 
-from . import checks, finder, history, models, settings, tools
+from . import checks, finder, history, models, settings, tools, worktrees
 from . import notes as notebook   # (read_notes: "notes" is a local name in places here)
 
 KEEP = 50  # finished jobs remembered for the page to collect
@@ -278,6 +279,7 @@ def _answer(job_id: str, job: dict):
             "your notes before you answer.")
         messages[0]["content"] = instructions
     work = job.get("work_folder", "")
+    job["tree_began"] = _tree(job)   # (what already differed from the last commit: a reused worktree's earlier work)
     if finder.project_for(work):   # the project has a Finder index: where to look, before it starts, and the tool
         question = next((x["content"] for x in reversed(messages) if x["role"] == "user"), job["prompt"])
         _update(job_id, status="looking")
@@ -313,9 +315,29 @@ def _answer(job_id: str, job: dict):
         _save_answer(job, "stopped")
         return
     checked = _final_check(job_id, job, question)
-    if checked and not checked["passed"] and finish not in ("unable", "stopped", "lost") and not job["stop"].is_set():
-        # (the work's all done, and the final check failed: one turn to fix it, then the check again)
-        checked = _final_fix(job_id, job, instructions, definitions, state, has_editor, question, checked) or checked
+    turns, notes = max(0, int(settings.get().get("fix_turns", 3))), []
+    for turn in range(1, turns + 1):
+        if not (checked and not checked["passed"] and finish not in ("unable", "stopped", "lost")
+                and not job["stop"].is_set()):
+            break
+        # (the work's all done, and the final check failed: a turn to fix it, then the check again; up to fix_turns of
+        # them while each one changes something. 2026-11-30: with one, a broken build used it up, and the test failures
+        # found once it built got none)
+        tree, at = _tree(job), len(job["answer"])
+        again = _final_fix(job_id, job, instructions, definitions, state, has_editor, question, checked, turn, turns,
+                           notes)
+        if again is None:
+            break
+        notes.append(f"Fix turn {turn}: " + (_tail(job["answer"][at:].split("\n---\n**Final check again")[0], 1200)
+                                             or "(it said nothing)"))
+        checked = again
+        if not checked["passed"] and tree is not None and _tree(job) == tree:
+            _say(job_id, "\n\n*(That fix turn changed no file, so there are no more: another would go the same way.)*")
+            break
+    empty = [n for n, x in enumerate((job.get("plan") or {}).get("steps") or [], 1) if x.get("empty")]
+    if job.get("tests_note") and not job["stop"].is_set():
+        _say(job_id, "\n\n> ⚠ **Its tests check less than before. Look at these before trusting a pass:**\n> - "
+             + "\n> - ".join(job["tests_note"]))
     if _claims_changes(job):   # (2026-11-28: one said "I modified main.cpp" after 12 failed edits)
         _say(job_id, "\n\n> ⚠ **It says it changed files, but no file was changed.** Its edits failed: check the "
                      "steps above before trusting this answer.")
@@ -337,6 +359,11 @@ def _answer(job_id: str, job: dict):
     elif checked and not checked["passed"]:
         _update(job_id, message="The final check failed: " + ", ".join(
             r["name"] for r in checked["results"] if not r["passed"]) + ".")
+    elif empty:
+        _update(job_id, message="Stor" + ("y " if len(empty) == 1 else "ies ") + ", ".join(map(str, empty))
+                + " changed no file: check that nothing was left out.")
+    elif job.get("tests_note"):
+        _update(job_id, message="Its tests check less than before (see the end of the answer): look before you trust it.")
     _update(job_id, status="done")
     _save_answer(job, "done")
 
@@ -347,8 +374,7 @@ def _final_check(job_id: str, job: dict, question: str, again: bool = False) -> 
     whether or not the model ran one). Its results go at the end of the answer and in job["final_check"]:
     {passed, results: [{name, passed}]}. None when there's nothing to check (Build and test off, no changes, no checks)."""
     work = job.get("work_folder", "")
-    if not (job.get("build_check", True) and job["changes"] and job["changes"].summary() and work
-            and checks.for_folder(work)):
+    if not (job.get("build_check", True) and _touched(job) and work and checks.for_folder(work)):
         return None
     done_when = "\n".join(re.findall(r"^\W*Done when\W*(.+)$", question or "", re.I | re.M))
     names = (["build"] if checks.find(work, "build") else []) + checks.named_in(work, done_when)
@@ -379,33 +405,99 @@ def _final_check(job_id: str, job: dict, question: str, again: bool = False) -> 
     with _lock:
         job["final_check"] = checked
         job["final_report"] = "\n\n".join(reports)   # (for the fix turn: kept off the saved result)
+        job["tests_note"] = _tests_weaker(job, question)
     return checked
 
 
-def _final_fix(job_id, job, instructions, definitions, state, has_editor, question, checked) -> dict | None:
+def _tree(job: dict) -> dict | None:
+    """What differs from the last commit in the work folder now (worktrees.changed); None without a git repo."""
+    work = job.get("work_folder", "")
+    return worktrees.changed(work) if work else None
+
+
+def _touched(job: dict) -> list[str]:
+    """The files this job changed, by any means: its edit tools' (Changes), and whatever else is different in the work
+    folder's repo since it began (a command's sed or script: those got no final check before 2026-11-30)."""
+    work = job.get("work_folder", "")
+    out = {os.path.relpath(f["path"], work) if work and f["path"].startswith(work) else f["path"]
+           for f in (job["changes"].summary() if job["changes"] else [])}
+    now, began = _tree(job), job.get("tree_began") or {}
+    if now is not None:
+        out |= {name for name in set(now) | set(began) if now.get(name) != began.get(name)}
+    return sorted(out)
+
+
+TEST_FILE = re.compile(r"(?i:(^|[/_.\-])tests?([/_.\-]|$)|_spec\.|\.spec\.)|[a-z0-9]Tests?\.\w+$")
+ASSERTION = re.compile(r"\b\w*(assert|expect|check|require|verify|should)\w*\s*\(", re.I)
+
+
+def _tests_weaker(job: dict, question: str) -> list[str]:
+    """Test files this job left checking less than the last commit did: one deleted that the request doesn't name, or
+    one with fewer checking lines (assert, expect, check, require...). For the user to look at, and the fix turns to be
+    told: the prompt alone ("don't weaken a test") is all that stood in the way of a pass got by removing a check."""
+    work = job.get("work_folder", "")
+    now, began = _tree(job), job.get("tree_began") or {}
+    if not work or now is None:
+        return []
+    count = lambda text: sum(1 for l in (text or "").splitlines() if ASSERTION.search(l))
+    out = []
+    for name in sorted(now):
+        if now.get(name) == began.get(name) or not TEST_FILE.search(name):
+            continue
+        before = worktrees.committed(work, name)
+        if before is None or not count(before):
+            continue
+        if now[name] == "":
+            if os.path.splitext(os.path.basename(name))[0].lower() not in (question or "").lower():
+                out.append(f"{name} was deleted ({count(before)} checks), and the request doesn't name it.")
+            continue
+        try:
+            after = count(open(os.path.join(work, name), encoding="utf-8", errors="replace").read())
+        except OSError:
+            continue
+        if after < count(before):
+            out.append(f"{name}: {count(before)} checking lines before, {after} now.")
+    return out
+
+
+def _final_fix(job_id, job, instructions, definitions, state, has_editor, question, checked, turn=1, turns=1,
+               notes=()) -> dict | None:
     """The final check failed after all the work was done: one turn to fix it, in a fresh conversation (the task,
     the files it changed, the check's report), on the time limit's clock, then the final check again (the user,
     2026-11-29: tests only at the end, and a chance to go back and fix what they find). None if it was stopped."""
     m = settings.model(job["model"]) or {}
     work = job.get("work_folder", "")
-    changed = sorted({os.path.relpath(f["path"], work) if work and f["path"].startswith(work) else f["path"]
-                      for f in (job["changes"].summary() if job["changes"] else [])})
+    changed = _touched(job)
     failed = ", ".join(r["name"] for r in checked["results"] if not r["passed"])
-    _say(job_id, f"\n\n---\n**Fix turn: the final check failed ({failed}).**\n\n")
-    _update(job_id, status="thinking", message=f"The final check failed ({failed}): one turn to fix it.",
+    which = f"fix turn {turn} of {turns}"
+    _say(job_id, f"\n\n---\n**Fix turn {turn} of {turns}: the final check failed ({failed}).**\n\n")
+    _update(job_id, status="thinking", message=f"The final check failed ({failed}): {which}.",
             phase_began=time.time())
     with _lock:
         job["steps"].append({"tool": "final_fix", "arguments": {}, "ok": True,
-                             "summary": f"the final check failed ({failed}): one turn to fix it"})
+                             "summary": f"the final check failed ({failed}): {which}"})
+    # (a fix turn can't delete files: a failing test isn't fixed by taking it away)
+    definitions = [d for d in definitions if d is not tools.DELETE_DEFINITION and d is not tools.MOVE_DEFINITION]
+    was, job["can_delete"] = job.get("can_delete", False), False
     _fresh_thinking(job, m, state)
+    state.update(then="refill")
     text = (f"{question}\n\n(The work on this task is done: its changes are already in the folder. Files changed: "
             f"{', '.join(changed) or 'none'}.\n\nCode AI's final check failed:\n\n{job.get('final_report', '')}"
             "\n\nFind why and fix it. Don't remove, weaken, skip or hard-code any test or check to make it pass: fix "
             "the cause. Run the failing checks again (run_check) to see them pass, then every test the request's Done when "
             "names (a failed build means none has run yet). Then finish with a short note of "
             "what was wrong and what you fixed.)")
-    finish = _talk(job_id, job, m, [{"role": "system", "content": instructions}, {"role": "user", "content": text}],
-                   definitions, state, has_editor, time.time() + job["limit"] * 60, capped=False)
+    if job.get("tests_note"):
+        text += ("\n\n(Code AI also found tests that check less than before your work. Unless the request asks for "
+                 "that, put the checks back and make the code pass them:\n- " + "\n- ".join(job["tests_note"]) + ")")
+    if notes:
+        text += ("\n\n(This is " + which + ". What the earlier ones said they did, which wasn't enough; don't just "
+                 "do the same again:\n" + "\n".join(notes) + ")")
+    try:
+        finish = _talk(job_id, job, m, [{"role": "system", "content": instructions}, {"role": "user", "content": text}],
+                       definitions, state, has_editor, time.time() + job["limit"] * 60, capped=False)
+    finally:
+        job["can_delete"] = was
     if finish in ("stopped", "lost") or job["stop"].is_set():
         return None
     again = _final_check(job_id, job, question, again=True)
@@ -421,7 +513,7 @@ CLAIM = re.compile(r"\b(I(?:'ve| have)? (?:modified|changed|updated|edited|repla
 
 def _claims_changes(job: dict) -> bool:
     """It could change files, changed none, and its answer says it did."""
-    if not job["can_edit"] or (job["changes"] and job["changes"].summary()):
+    if not job["can_edit"] or _touched(job):
         return False
     return bool(CLAIM.search(job["answer"] or ""))
 
@@ -457,6 +549,47 @@ def _fresh_thinking(job: dict, m: dict, state: dict, level: str = "") -> None:
     state["budget"] = settings.budget(m, level)
     state["thought"] = 0
     state["loops"] = 0
+    state["full"] = False
+    # what happens at its budget (_at_budget): "" thinking off; "write" (research): no more looking, a last think, then
+    # write; "refill" (stories): a little each turn
+    state.update(then="", wrapped=False, refill=False, short=0, refused=0)
+
+
+def _allowance(name: str, default: int) -> int:
+    return max(0, int((settings.get().get("after_budget") or {}).get(name, default)))
+
+
+def _at_budget(job, state, loop, messages, thinking_began, what) -> bool:
+    """Its thinking budget is used up, and this part doesn't just turn thinking off (2026-11-30: a researcher without
+    thinking went on searching, unable to tell it had enough; and turning it off changes the instructions, so the whole
+    conversation is read again). True: it goes on, told what to do; False: thinking off, as ever."""
+    then = state.get("then")
+    if then == "write" and not state["wrapped"]:
+        extra = _allowance("write", 4000)
+        state.update(wrapped=True, budget=state["thought"] + extra)
+        text = (f"(That's all your time for looking. Your thinking so far, as notes:)\n\n"
+                + _tail(_without_repeats(job["thinking"][thinking_began:]), 40_000)
+                + f"\n\n(Don't look at anything more: your tools no longer answer. Think it through once, briefly, then "
+                  f"write {what}, from what you found.)")
+        note = f"its thinking budget is used up: no more looking, {extra:,} tokens more to think and write {what}"
+    elif then == "refill" and state["short"] < 2:
+        extra = _allowance("turn", 1000)
+        first = not state["refill"]
+        state.update(refill=True, short=state["short"] + (0 if first else 1), budget=state["thought"] + extra)
+        mine = job["thinking"][thinking_began:] if first else loop["turn"]
+        text = ("(Your thinking " + ("budget is used up" if first else "this turn ran out") + ". Your thinking "
+                + ("so far" if first else "this turn") + ", as notes:)\n\n"
+                + _tail(_without_repeats(mine), 40_000 if first else 4_000)
+                + "\n\n(Act now: make the next change with your tools, or finish with your note. You can think a little "
+                  "each turn from here, just enough to get that one thing right.)")
+        note = (f"its thinking budget is used up: {extra:,} tokens a turn from here" if first
+                else "thought too long this turn: told to act")
+    else:
+        return False
+    messages.append({"role": "user", "content": text})
+    with _lock:
+        job["steps"].append({"tool": "loop", "arguments": {}, "ok": True, "summary": note})
+    return True
 
 
 def _story_budget(state: dict, story: dict, work: str) -> str:
@@ -469,14 +602,13 @@ def _story_budget(state: dict, story: dict, work: str) -> str:
     rule = settings.get().get("story_thinking") or {}
     per_line, most = float(rule.get("per_line", 15)), int(rule.get("most", 48000))
     lines, counted = 0, 0
-    for name, _new in _story_files(story.get("detail", "")):
-        path = name if os.path.isabs(name) else os.path.join(work, name)
+    for path in _story_real_files(story, work):
         try:
             with open(path, "rb") as f:
                 lines += sum(1 for _ in f)
             counted += 1
         except OSError:
-            continue   # (a new file, or a name that isn't one)
+            continue
     worked_out = min(most, int(lines * per_line))
     if worked_out <= least:
         return f"{least:,} tokens (its Thinking level; {lines:,} lines in {counted} file(s))"
@@ -533,7 +665,7 @@ def _rescue(job_id, job, m, instructions, definitions, state, has_editor, questi
         _set_plan(job_id, phase="stopped")
         return finish
     plan = _read_plan(job["answer"][before:])
-    if finish in ("time", "cut") and not plan:
+    if finish in ("time", "cut", "length") and not plan:
         # out of planning time with no plan written: one short last turn, no tools and no thinking, to write it
         # (2026-11-28: a run had its plan in its thinking and still ended "unable")
         _say(job_id, f"\n\n*(Out of planning {'time' if finish == 'time' else 'turns'}: one last turn to write the plan down.)*\n\n")
@@ -583,7 +715,7 @@ def _rescue(job_id, job, m, instructions, definitions, state, has_editor, questi
                          f"{len(plan)} steps done.**")
             _set_plan(job_id, step=n, state="out of time", phase="unable")
             return "unable"
-        if finish == "cut":
+        if finish in ("cut", "length"):
             _say(job_id, f"\n\n**Step {n} was cut off before it finished, so it stopped there: {n - 1} of "
                          f"{len(plan)} steps done.**")
             _set_plan(job_id, step=n, state="failed", phase="unable")
@@ -657,8 +789,7 @@ to leave alone or only to check (say those in the story they belong to). Fewer s
 
 Don't invent anything. Every file, key, name and value in a story must be one you saw in the project: copy the pattern of
 the closest existing example, and name that example in the story (its file and line). If a number has to be worked out
-(a position, a time), say how you worked it out. If you're not sure something exists, look before you write it. A
-"Done when" is something that can be run (a test by name, a build, a check), never "look at it in the game".
+(a position, a time), say how you worked it out. If you're not sure something exists, look before you write it.
 
 For each story, exactly this:
 
@@ -668,8 +799,12 @@ Files: the files it touches (check they exist)
 Done when: how to tell it worked ({testing})
 
 Keep a change and everything it needs together in one story (a new rules key with the code that reads it; a name that's
-removed with every file that uses it, its tests too). The project only has to build once the last story is done: the
-build and the task's own tests are run at the end. A story's "Done when" names only what's true once that story is done.
+removed with every file that uses it, its tests too): list every file that names it, and put them all in that story. Two
+stories never change the same lines.
+
+The project only has to build once the last story is done: Code AI then builds it and runs the request's tests itself. So
+a story's "Done when" never asks for a build or a test. It's something a search can show, true once that story alone is
+done: nothing in it waits for a later story. If a later story still changes a file, leave that file out of it.
 
 Answer with the size line, the stories (and the "Noticed:" line, if any), and nothing else."""
 
@@ -702,12 +837,22 @@ def _fill_research(question: str, testing: str) -> str:
 
 STORY_BUILDS = """
 
-The project doesn't have to build when your story is done: Code AI builds it and runs the tests once the last story is
-finished. Leave what belongs to a later story to that story, even if the build fails without it. If something only your
-own change breaks isn't in any other story, fix it, in whichever file it's in. Don't remove or weaken what a test checks."""
+How to decide what's yours, in this order:
+1. Your story names it: do it, even where the request says to leave that file alone (it means: nothing else in it).
+2. Another story covers it: leave it, even if the build fails without it.
+3. Neither, and your change breaks it: fix it, in whichever file it's in.
+Decide once and go on: start editing as soon as you've read the lines you're changing.
 
-STORY_PROMPT = """The whole request (for reference):
+The project doesn't have to build when your story is done: Code AI builds it and runs the tests after the last story. If
+your story's "Done when" asks for a build or a test, skip that part, and if it needs something another story does, that
+part too. You may build to see how you stand. Don't remove or weaken what a test checks."""
+
+STORY_PROMPT = """The whole request, so you know what it's for. You do only your story's part of it, and its "Done when" is for after the
+last story:
+
 {question}
+
+(The end of the request.)
 
 The stories, written by a researcher who looked at the project (they're done in order):
 {titles}
@@ -718,8 +863,8 @@ Done so far:
 Your job now is story {n} of {count} only:
 {story}
 
-Do just this story, then finish with a short note for whoever does the next one: which files you changed and anything
-they need to know.""" + STORY_BUILDS
+Do just this story, then finish with a short note for whoever does the next one (under 250 words): which files you changed
+and anything they need to know.""" + STORY_BUILDS
 
 WRITE_DOWN = """{question}
 
@@ -736,7 +881,7 @@ STORIES_FORM = """Start with the size ("Size: small", "Size: medium" or "Size: l
 ## Story 1: <a short title, under 10 words>
 Do: what to change, exactly (which function or lines, and how)
 Files: the files it touches
-Done when: how to tell it worked"""
+Done when: what a search in those files now finds, or no longer finds (not a build or a test)"""
 
 PLAN_FORM = """A short numbered plan, at most {most} steps, one line each: 1. ... 2. ... Each step names the files it touches."""
 
@@ -748,6 +893,7 @@ def _write_down(job_id, job, m, system, question, notes, what, form, has_editor,
     (2026-11-28: given the research prompt again, Qwen tried to search by writing tool calls as text). One written as
     tool calls anyway is asked once more. read: the parser (_read_stories or _read_plan). Returns what it read."""
     state["template"], state["budget"] = settings.template(m, "off"), 0
+    state.update(then="", wrapped=False, refill=False)
     text = WRITE_DOWN.format(question=question, what=what, form=form, notes=notes)
     for attempt in (1, 2):
         before = len(job["answer"])
@@ -814,13 +960,47 @@ def _story_files(detail: str) -> list[tuple[str, bool]]:
     out = []
     if "`" in text:   # (`quoted` paths: each with the words just before it, to tell if it's new; then the rest)
         bits = text.split("`")
+        # (only ones that look like a path: `hoverboardTest`, a test's name in backticks, was taken for a missing file)
         out = [(bits[i].strip(), bool(NEW_FILE.search(bits[i - 1]))) for i in range(1, len(bits) - 1, 2)
-               if bits[i].strip()]
+               if re.fullmatch(r"[\w.\-/~]+/[\w.\-/]*|[\w.\-]*\w\.\w{1,5}", bits[i].strip())]
         text = " , ".join(bits[0::2])
     for piece in re.split(r"[,;]|\band\b", text):
         named = re.findall(r"[\w./\-]+/[\w./\-]+|[\w.\-]*\w\.\w{1,5}\b", piece)
         out += [(name.strip(), bool(NEW_FILE.search(piece))) for name in named if name.strip()]
     return out
+
+
+def _story_real_files(story: dict, work: str) -> list[str]:
+    """The files a story is about that are really there: the ones on its Files: line, and any other path it names
+    (2026-11-30: a story's Files: line said "everything listed above", so its 20 files counted as none, and it got the
+    least thinking and time there is)."""
+    if not work:
+        return []
+    detail = story.get("detail", "")
+    names = [n for n, _ in _story_files(detail)] + re.findall(r"[\w.\-]+(?:/[\w.\-]+)+|[\w\-]+\.[A-Za-z]{1,5}\b", detail)
+    out, by_name = [], None
+    for name in dict.fromkeys(names):
+        path = name if os.path.isabs(name) else os.path.join(work, name)
+        if not os.path.isfile(path) and "/" not in name:
+            # (a bare name, its folder said earlier in the sentence: the one file in the project called that)
+            if by_name is None:
+                by_name = {}
+                for f in _project_files(work):
+                    by_name.setdefault(os.path.basename(f), []).append(f)
+            found = by_name.get(name) or []
+            path = os.path.join(work, found[0]) if len(found) == 1 else path
+        if os.path.isfile(path) and path not in out:
+            out.append(path)
+    return out
+
+
+def _story_minutes(job: dict, story: dict, work: str) -> float:
+    """A story's time: Time per story, times one for every story_time.files files it names that are there (5), at
+    most story_time.most times over (3). A story over many files isn't done in the time of one over two."""
+    rule = settings.get().get("story_time") or {}
+    per, most = max(1, int(rule.get("files", 5))), max(1.0, float(rule.get("most", 3)))
+    count = len(_story_real_files(story, work))
+    return job["limit"] * min(most, max(1, -(-count // per)))
 
 
 def _squash(name: str) -> str:
@@ -849,10 +1029,32 @@ def _missing_files(stories: list[dict], work: str) -> list[str]:
     return out
 
 
-def _story_problems(stories: list[dict], work: str = "") -> list[str]:
+LEAVE_LINE = re.compile(r"^[\s*>\-]*(?:leave alone\b|leave\b|don'?t (?:touch|change)\b|do not (?:touch|change)\b)(.+)$",
+                        re.I | re.M)
+
+
+def _left_alone(stories: list[dict], question: str) -> list[str]:
+    """A story whose Files: line names a file or folder the request says to leave (its lines that start "Leave",
+    "Leave alone:" or "Don't touch"): 2026-11-30, a research wrote a "Docs" story for a task that said to leave docs/."""
+    kept = []
+    for line in LEAVE_LINE.findall(question or ""):
+        kept += [x.strip("`'\"().,:;") for x in re.findall(r"[\w.\-/]+/[\w.\-/]*|[\w\-]+\.[A-Za-z]{1,5}\b", line)]
+    kept = [k for k in dict.fromkeys(kept) if len(k) > 2]
+    out = []
+    for n, x in enumerate(stories, 1):
+        for name, _new in _story_files(x["detail"]):
+            hit = next((k for k in kept if name == k.rstrip("/") or name.startswith(k.rstrip("/") + "/")
+                        or (not k.endswith("/") and name.endswith("/" + k))), None)
+            if hit:
+                out.append(f"Story {n} changes {name}, and the request says to leave {hit} as it is: take that out "
+                           "of the story (and drop the story if nothing else is left in it).")
+    return out
+
+
+def _story_problems(stories: list[dict], work: str = "", question: str = "") -> list[str]:
     """What's off in the stories' format (2026-11-28: one researcher wrote titles with its musings in them and no
     Do / Files / Done when), and files they name that aren't there: [] when they're all as asked."""
-    out = _missing_files(stories, work)
+    out = _missing_files(stories, work) + _left_alone(stories, question)
     if len(stories) > most_stories():
         out.append(f"There are {len(stories)} stories, and at most {most_stories()} are allowed: put the ones that belong "
                    "together into one (every change still in there), in order.")
@@ -883,8 +1085,7 @@ def _split(job_id, job, instructions, definitions, state, has_editor, question) 
     system = {"role": "system", "content": instructions}
     looking = [d for d in definitions if d in tools.DEFINITIONS or d is finder.DEFINITION]
     work = job.get("work_folder", "")
-    testing = ("a build or the project's tests; you can't look at a window" if job.get("build_check", True)
-               else "the user will build and check it: no build or tests")
+    testing = "what a search in this story's files now finds, or no longer finds"
 
     resume = job.get("resume") or {}
     start = 1
@@ -906,6 +1107,7 @@ def _split(job_id, job, instructions, definitions, state, has_editor, question) 
         _update(job_id, message="", plan={"phase": "planning", "kind": "stories", "steps": [], "minutes": limit,
                                           "research": research_name, "work": names[work_model]})
         _fresh_thinking(job, m, state, job.get("research_thinking", ""))
+        state.update(then="write", what="the stories (the size line first, each exactly in the form asked for)")
         text = _fill_research(question, testing) + finder.head_start(work, question)
         before, thinking_before = len(job["answer"]), len(job["thinking"])
         before_steps = len(job["steps"])
@@ -916,7 +1118,7 @@ def _split(job_id, job, instructions, definitions, state, has_editor, question) 
             _set_plan(job_id, phase="stopped")
             return finish
         stories = _read_stories(job["answer"][before:])
-        if finish in ("time", "cut") and not stories:   # (out of time or turns: one last turn to write them down)
+        if finish in ("time", "cut", "length") and not stories:   # (out of time or turns: one last turn to write them down)
             _say(job_id, f"\n\n*(Out of research {'time' if finish == 'time' else 'turns'}: one last turn to write the stories down.)*\n\n")
             notes = _learned(job, since=before_steps, notes=False) + "\n\n" + _tail(
                 job["thinking"][thinking_before:] + "\n" + job["answer"][before:], 20_000)
@@ -929,21 +1131,32 @@ def _split(job_id, job, instructions, definitions, state, has_editor, question) 
             _say(job_id, "\n\n**I'm unable to do this: the research wrote no stories.**")
             _set_plan(job_id, phase="unable")
             return "unable"
-        problems = _story_problems(stories, work)
+        problems = _story_problems(stories, work, question)
         if problems:
             # their format checked: off, one short turn (no tools, no thinking, no new research) to write them out again
-            _say(job_id, "\n\n*(The stories weren't in the format asked for: one turn to write them out again.)*\n\n")
+            _say(job_id, "\n\n*(The stories need fixing, so one turn to write them out again:*\n" + "\n".join(
+                f"- *{x}*" for x in problems) + "\n*)*\n\n")
             state["template"], state["budget"] = settings.template(m, "off"), 0
+            state.update(then="", wrapped=False, refill=False)
             written = "\n\n".join(f"## Story {n}: {x['title']}\n{x['detail']}" for n, x in enumerate(stories, 1))
-            before = len(job["answer"])
-            _talk(job_id, job, m, [system, {"role": "user", "content": (
-                f"The request:\n{question}\n\nYou wrote these stories for it:\n\n{written}\n\nWhat's wrong with them:\n- "
-                + "\n- ".join(problems) + "\n\nWrite the same stories out again, fixed: no new research, nothing else. Each "
-                "exactly so:\n\n## Story 1: <a short title, under 10 words>\nDo: what to change, exactly (which function or "
-                "lines, and how)\nFiles: the files it touches\nDone when: how to tell it worked")}],
-                  [], state, has_editor, time.time() + LAST_PLAN_SECONDS)
-            again = _read_stories(job["answer"][before:])
-            if again and len(_story_problems(again, work)) < len(problems):
+            ask = (f"The request:\n{question}\n\nYou wrote these stories for it:\n\n{written}\n\nWhat's wrong with them:\n- "
+                   + "\n- ".join(problems) + "\n\nWrite the same stories out again, fixed: no new research (there are no "
+                   "tools now: don't call any, and don't check anything), nothing else. Each exactly so:\n\n## Story 1: <a "
+                   "short title, under 10 words>\nDo: what to change, exactly (which function or lines, and how)\nFiles: "
+                   "the files it touches, each by its path\nDone when: what a search in those files now finds, or no "
+                   "longer finds (not a build or a test)")
+            again = []
+            for attempt in (1, 2):   # (2026-11-30: twice it answered with a tool call to check first, and wrote nothing)
+                before = len(job["answer"])
+                _talk(job_id, job, m, [system, {"role": "user", "content": ask}], [], state, has_editor,
+                      time.time() + LAST_PLAN_SECONDS)
+                written_now = job["answer"][before:]
+                again = _read_stories(TOOL_TEXT.sub("", written_now))
+                if again or not TOOL_TEXT.search(written_now):
+                    break
+                ask += ("\n\n(You wrote a tool call. There are no tools: it did nothing. Write the stories out now, as "
+                        "plain text.)")
+            if again and len(_story_problems(again, work, question)) < len(problems):
                 stories = again
             else:
                 _say(job_id, "\n\n*(The rewrite was no better: the stories as first written are used.)*")
@@ -958,6 +1171,7 @@ def _split(job_id, job, instructions, definitions, state, has_editor, question) 
                                     for n, x in enumerate(stories, 1)]})
 
     # --- work: the working model, loaded once, the stories in order
+    system = {"role": "system", "content": tools.for_stories(instructions)}
     _say(job_id, f"\n\n---\n**Work ({names[work_model]}): {len(stories)} stor{'y' if len(stories) == 1 else 'ies'}, "
                  "in order.**\n")
     _update(job_id, model=work_model)
@@ -975,14 +1189,20 @@ def _split(job_id, job, instructions, definitions, state, has_editor, question) 
         # where this story starts in the run's steps and thinking (the page shows each story's own)
         _story_mark(job_id, n, steps_at=len(job["steps"]), thinking_at=len(job["thinking"]))
         _fresh_thinking(job, m, state)
+        state.update(then="refill")
         sized = _story_budget(state, story, work)   # (worked out now the research has written it)
+        limit = _story_minutes(job, story, work)   # (its own time, by how many files it's over)
+        with _lock:
+            job["plan"]["minutes"] = limit
+        if limit != job["limit"]:
+            sized = (sized + "; " if sized else "") + f"{limit:g} minutes (it names {len(_story_real_files(story, work))} files)"
         if sized:
             _story_mark(job_id, n, budget=sized)   # (kept on the plan, in History's record)
             with _lock:
                 job["steps"].append({"tool": "budget", "arguments": {}, "ok": True,
-                                     "summary": f"story {n}'s thinking: {sized}"})
+                                     "summary": f"story {n}'s thinking and time: {sized}"})
         _say(job_id, f"\n\n---\n**Story {n} of {len(stories)}:** {story['title']}\n\n"
-                     + (f"*Thinking budget: {sized}*\n\n" if sized else ""))
+                     + (f"*Thinking and time: {sized}*\n\n" if sized else ""))
         before = len(job["answer"])
         head = finder.head_start(work, story["title"] + "\n" + story["detail"])
         if broken:
@@ -993,8 +1213,9 @@ def _split(job_id, job, instructions, definitions, state, has_editor, question) 
                     "\nThat attempt's changes may still be in the files: look at them before you change anything.)"
                     + head)
         ask = ("Your job now is " + _story_text(n, story).replace("Story", "story", 1) + f" (of {len(stories)}).\n\nDo "
-               "just this story, then finish with a short note: which files you changed and anything the next story "
-               "needs to know." + STORY_BUILDS + head)
+               "just this story, then finish with a short note (under 250 words): which files you changed and anything "
+               "the next story needs to know." + STORY_BUILDS + head)
+        tree = _tree(job)   # (what's different in the project before this story: to tell if it changed anything)
         if job.get("one_conversation"):
             if talk is None:   # (one conversation through every story: the list once, then each story in turn)
                 intro = ONE_CONVERSATION_INTRO.format(question=question, stories="\n\n".join(
@@ -1002,15 +1223,60 @@ def _split(job_id, job, instructions, definitions, state, has_editor, question) 
                 talk = [system, {"role": "user", "content": intro + "\n\n" + ask}]
             else:
                 talk.append({"role": "user", "content": ask})
-            finish = _talk(job_id, job, m, talk, definitions, state, has_editor, time.time() + limit * 60, capped=False)
-            talk.append({"role": "assistant", "content": job["answer"][before:].strip() or "(done)"})
+            msgs = talk
         else:
             text = STORY_PROMPT.format(question=question, titles=titles, n=n, count=len(stories),
                                        story=_story_text(n, story),
                                        done="\n".join(done) or "(nothing yet: this is the first story)") + head
-            finish = _talk(job_id, job, m, [system, {"role": "user", "content": text}], definitions, state,
-                           has_editor, time.time() + limit * 60, capped=False)
-        done.append(f"Story {n}: {_tail(job['answer'][before:], 2000) or '(no note)'}")   # (its closing note: the end)
+            msgs = [system, {"role": "user", "content": text}]
+        finish = _talk(job_id, job, m, msgs, definitions, state, has_editor, time.time() + limit * 60, capped=False)
+        if finish == "time" and int(settings.get().get("story_retries", 1)) > 0 and not job["stop"].is_set():
+            # out of time: once more, with its time again (the user did this by hand with Pick up; one story out of
+            # time used to end the whole run). A fresh conversation, told what the first go said and changed; in one
+            # conversation, it just carries on.
+            now = _tree(job) or {}
+            files = sorted(k for k in set(now) | set(tree or {}) if now.get(k) != (tree or {}).get(k))
+            said = _tail(job["answer"][before:], 2500) or "(it said nothing)"
+            _say(job_id, f"\n\n*(Story {n} ran out of its {limit:g} minutes: one more go at it, from where it got to.)*\n\n")
+            with _lock:
+                job["steps"].append({"tool": "retry", "arguments": {}, "ok": True,
+                                     "summary": f"story {n} ran out of time: one more go, told what's done so far"})
+            _fresh_thinking(job, m, state)
+            state.update(then="refill")
+            _story_budget(state, story, work)
+            again = ("(This story ran out of its time before it was finished. " + (
+                         "Files it has changed so far: " + ", ".join(files[:40]) + ". " if files else
+                         "It hasn't changed any file yet. ")
+                     + f"You have {limit:g} more minutes: don't start over. Look at what's already changed, then do "
+                       "what's left, the most important part first, and finish with your note.)")
+            if job.get("one_conversation"):
+                msgs.append({"role": "user", "content": again})
+            else:
+                msgs = [system, {"role": "user", "content": text + "\n\n" + again
+                                 + "\n\n(The end of what it said the first time:\n" + said + ")"}]
+            finish = _talk(job_id, job, m, msgs, definitions, state, has_editor, time.time() + limit * 60, capped=False)
+        if (finish == "stop" and tree is not None and job["can_edit"] and _tree(job) == tree
+                and not NOTHING.search(job["answer"][before:]) and not job["stop"].is_set()):
+            # it says it's done, and no file is different (2026-11-30: such a story counted as done): asked once
+            with _lock:
+                job["steps"].append({"tool": "nothing", "arguments": {}, "ok": True,
+                                     "summary": f"story {n} finished with no file changed: asked to make the change, or say why not"})
+            msgs.append({"role": "assistant", "content": job["answer"][before:].strip() or "(done)"})
+            msgs.append({"role": "user", "content": (
+                "(Code AI checked: no file in the project is different after your story. If its change is still to "
+                "make, make it now with your tools, then finish with your note. If it's already in the files, or truly "
+                "isn't needed, answer with one line that starts NOTHING TO CHANGE: and says why.)")})
+            _say(job_id, "\n\n*(No file was changed: asked to make the change, or say why none is needed.)*\n\n")
+            more = _talk(job_id, job, m, msgs, definitions, state, has_editor,
+                         time.time() + max(5.0, limit / 2) * 60, capped=False)
+            if more in ("stopped", "lost"):
+                finish = more
+            elif _tree(job) == tree and not NOTHING.search(job["answer"][before:]):
+                _story_mark(job_id, n, empty=True)
+                _say(job_id, f"\n\n> ⚠ **Story {n} changed no file.** The run goes on; the final check decides.\n")
+        if job.get("one_conversation"):
+            talk.append({"role": "assistant", "content": job["answer"][before:].strip() or "(done)"})
+        done.append(f"Story {n}: {_tail(job['answer'][before:], 4000) or '(no note)'}")   # (its closing note: the end)
         _story_mark(job_id, n, note=done[-1].split(": ", 1)[1])   # (kept with the plan: a pick-up later uses it)
         if finish in ("stopped", "lost"):
             _set_plan(job_id, step=n, state="stopped", phase="stopped")
@@ -1021,7 +1287,7 @@ def _split(job_id, job, instructions, definitions, state, has_editor, question) 
             _story_mark(job_id, n, report=f"It ran out of its {limit:g} minutes. Its closing words:\n" + done[-1])
             _set_plan(job_id, step=n, state="out of time", phase="unable")
             return "unable"
-        if finish == "cut":   # (never counted as done, even if the build passes: 2026-11-30, story 2 was)
+        if finish in ("cut", "length"):   # (never counted as done, even if the build passes: 2026-11-30, story 2 was)
             _say(job_id, f"\n\n**Story {n} was cut off before it finished, so the run stops here: {n - 1} of "
                          f"{len(stories)} stories done.**")
             _story_mark(job_id, n, report="It was cut off before it finished. Its closing words:\n" + done[-1])
@@ -1044,6 +1310,9 @@ def _split(job_id, job, instructions, definitions, state, has_editor, question) 
     return "stop"
 
 
+
+
+NOTHING = re.compile(r"^\W*NOTHING TO CHANGE\b", re.M)
 
 
 def _check_story(job_id, job, story) -> tuple[bool, str]:
@@ -1122,7 +1391,9 @@ def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline, ca
     thinking_began = len(job["thinking"])   # (its notes at the budget: this conversation's thinking, not the whole job's)
     broken = 0   # turns whose answer the model's server couldn't send (its tool-call reader failed): tried again
     until = [deadline]    # the deadline, moved on by the time its commands take (a build doesn't count, 2026-11-28)
-    seen = set()          # the looking calls made in this conversation, since its last change (the search breaker)
+    seen = {}             # the looking calls made in this conversation, since its last change, each with its result (the search breaker)
+    same = {"key": None, "result": "", "row": 0}   # the same call with the same result, in a row (any tool)
+    asked = {}            # how often each of those was asked for again and shown
     lines = {}            # its thinking's lines, counted (the repeat detector)
     loop = {"caught": False, "buffer": "", "turn": "", "steps_began": len(job["steps"])}
     skips = {"row": 0, "rest": False, "why": ""}   # repeats skipped in a row; 3: its next turn has no tools
@@ -1130,42 +1401,62 @@ def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline, ca
     most = job.get("max_steps") or settings.get()["max_steps"]  # a bulk task can allow fewer
     capped = capped and bool(definitions)   # (no tools at all: nothing to count)
     unread = 0   # turns whose tool call came as plain text: asked for again
+    tools.forget_seen()   # (search lines "already seen" are this conversation's)
+    span, warned = deadline - time.time(), False   # (the time check, once, with a quarter of this part's time left)
     # (past the last turn: room for one that its thinking budget or the loop check ended before it could answer)
     for step in itertools.count() if not capped else range(most + 4):
         if time.time() > until[0]:
             return "time"
         out = capped and step >= most   # its turns with tools are used up
-        rested = skips["rest"] and not out
-        last = out or skips["rest"]
+        # a turn "without tools", for a model whose server keeps what it has read: the tools stay listed (taking them
+        # out changes the start of the conversation, and it's all read again: 2026-11-30, 55 seconds each way, nine
+        # times in one story), and a call to look at something isn't run this turn
+        soft = bool(skips["rest"] and not out and not state.get("wrapped") and models.vlm(m) and definitions
+                    and settings.get().get("vlm_reuse", True))
+        rested = skips["rest"] and not out and not soft
+        last = out or (skips["rest"] and not soft)
         skips["rest"] = False
         if capped and step == most:   # (it's told: else it goes on calling tools that aren't there)
             messages.append({"role": "user", "content": LAST_TURN})
             with _lock:
                 job["steps"].append({"tool": "cut", "arguments": {}, "ok": True,
                                      "summary": f"all {most} of its turns with tools are used: told to say where it got to"})
+        if _make_room(job, messages):
+            seen.clear()   # (cleared results can be asked for again)
+            asked.clear()
+            tools.forget_seen()
+        if state.get("refill") and state["budget"]:   # (past its budget: a little each turn)
+            state["budget"] = state["thought"] + _allowance("turn", 1000)
         calls, said, first, latest = [], "", 0.0, 0.0
+        thought = ""   # this turn's thinking (given back with its tool calls: keep_thinking)
+        extra = None
+        if state.get("loops") and models.vlm(m) and float(settings.get().get("loop_presence_penalty") or 0) > 0:
+            # (caught going round in circles in this part: its maker's own cure for "endless repetition", from here on)
+            extra = {"presence_penalty": float(settings.get()["loop_presence_penalty"])}
         # the last step has no tools, so it must answer with what it found
         budget = state["budget"]
-        loop.update(caught=False, buffer="", turn="", fence=False)   # (a suspect waiting for its check stays)
+        loop.update(caught=False, stuck=False, buffer="", turn="", fence=False, looked=0,
+                    window=collections.deque(maxlen=2 * STUCK_LINES))   # (a suspect waiting for its check stays)
         cut = lambda: loop["caught"] or (budget and state["thought"] >= budget) or time.time() > until[0]
         for kind, piece in models.stream(job["model"], messages, state["template"], job["stop"],
-                                         None if last else definitions, cut):
+                                         None if last else definitions, cut, extra):
             if kind == "finish":
                 finish = piece
                 break
-            now = time.time()
-            first = first or now
-            latest = now
-            if kind == "tool":
+            if kind == "tool":   # (its tokens aren't counted, so neither is its time: the speed shown was too low)
                 calls.append(piece)
                 continue
             if kind == "error":
                 job["broken"] = piece
                 continue
+            now = time.time()
+            first = first or now
+            latest = now
             state["count"] += 1
             with _lock:
                 if kind == "thinking":
                     job["thinking"] += piece
+                    thought += piece
                     state["thought"] += 1
                     _watch_loop(loop, lines, piece)
                 else:
@@ -1194,7 +1485,7 @@ def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline, ca
             if again:
                 state["budget"] = 0
                 state["template"] = settings.template(m, "off")
-            notes = loop["turn"].strip()[-3000:]
+            notes = _without_repeats(loop["turn"], drop=set(loop["window"]) if loop["stuck"] else ()).strip()[-3000:]   # (the loop itself would only start it again)
             messages.append({"role": "user", "content": (
                 "(You're going round in circles: you've thought the same thing over and over. Your thinking just now, "
                 "as notes:)\n\n" + notes + "\n\n(Stop going over it. From what you already know, decide and act now: "
@@ -1202,10 +1493,15 @@ def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline, ca
             lines.clear()
             with _lock:
                 job["steps"].append({"tool": "loop", "arguments": {}, "ok": True,
-                                     "summary": "thinking turned off" if again else "told to decide and act"})
+                                     "summary": ("wrote the same few lines over and over: " if loop["stuck"] else "")
+                                     + ("thinking turned off" if again else "told to decide and act")})
             _update(job_id, status="thinking", message=(
                 "It kept repeating the same thoughts, so it's now working without thinking until this part is done."
                 if again else "It was repeating the same thoughts, so it was told to stop and decide."))
+            finish = "stop"
+            continue
+        if finish == "budget" and _at_budget(job, state, loop, messages, thinking_began, state.get("what", "your answer")):
+            _update(job_id, status="thinking", message="")
             finish = "stop"
             continue
         if finish == "budget":
@@ -1214,7 +1510,7 @@ def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline, ca
             state["template"] = settings.template(m, "off")
             messages.append({"role": "user", "content": (
                 "(Time's up for thinking. Your thinking so far, as notes:)\n\n" +
-                _tail(job["thinking"][thinking_began:], 40_000) +
+                _tail(_without_repeats(job["thinking"][thinking_began:]), 40_000) +
                 "\n\n(Now give your answer to the question above, using these notes. Don't think any more.)")})
             _update(job_id, status="answering",
                      message=f"Thinking stopped at its budget ({state['thought']:,} tokens); it answered from its notes.")
@@ -1237,9 +1533,32 @@ def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline, ca
         if finish == "broken":   # (tried twice more: the run ends, saying why)
             finish = "lost"
             job["broken_out"] = True
+        if finish == "length" and not calls and not said.strip() and definitions and not state.get("full"):
+            # the whole turn went on thinking, up to max_tokens, and it never got to act: as a used-up thinking budget
+            # (2026-11-30: such a story was taken as done, with nothing changed)
+            state.update(full=True, budget=0, template=settings.template(m, "off"))
+            messages.append({"role": "user", "content": (
+                "(Your thinking filled the whole answer. Your thinking so far, as notes:)\n\n" +
+                _tail(_without_repeats(job["thinking"][thinking_began:]), 40_000) +
+                "\n\n(Don't think any more: from these notes, act now with your tools, or answer.)")})
+            with _lock:
+                job["steps"].append({"tool": "loop", "arguments": {}, "ok": True,
+                                     "summary": "its thinking filled the whole answer: thinking turned off"})
+            _update(job_id, status="thinking")
+            finish = "stop"
+            continue
         if last and definitions and not calls and _left_call(said):
             # (no tools were sent, so the calls it wrote anyway came as plain text: not its answer)
             _put_aside(job, said, TOOL_TEXT.sub("", said).strip())
+        if soft and not calls and finish not in ("stopped", "lost") and time.time() < until[0]:
+            # (its turn to decide is over: now to do what it just said)
+            messages.append({"role": "assistant", "content": said})
+            messages.append({"role": "user", "content": "(Now do it: make that change with your tools, or finish "
+                                                         "with your answer.)"})
+            _put_aside(job, said)
+            continue
+        if rested and not calls and state.get("wrapped") and finish not in ("stopped", "lost"):
+            return finish   # (what it wrote without tools is what it was asked for)
         if rested and not calls and finish not in ("stopped", "lost"):
             # (its turn without tools is over: tools back, to do what it just said)
             messages.append({"role": "assistant", "content": said})
@@ -1266,6 +1585,7 @@ def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline, ca
             continue
         if finish in ("stopped", "lost") or not calls:
             return finish
+        broken = unread = 0   # (a whole call came through: the tries again are for failures in a row)
         # it wants to look at something: what it said before (if anything) was it thinking out loud
         with _lock:
             if said:
@@ -1273,6 +1593,27 @@ def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline, ca
                 job["thinking"] += ("\n" if job["thinking"] else "") + said
             job["status"] = "looking"
         messages.append({"role": "assistant", "content": said, "tool_calls": calls})
+        if thought.strip() and models.vlm(m) and settings.get().get("keep_thinking", True):
+            # its thinking goes back with the turn, as its template expects (Qwen3.8 is trained to see its earlier
+            # thinking: without it, each past turn reads as if it thought nothing, and it works the same things out
+            # again; and the conversation it's given then matches what its server kept, so less is read again)
+            messages[-1]["reasoning_content"] = thought.strip()
+        state["short"] = 0   # (it acted)
+        if state.get("wrapped"):
+            # it's past looking (_at_budget): its tools are still listed, since taking them out changes its instructions,
+            # but none of them runs. Asked twice; then a turn without any.
+            state["refused"] += 1
+            for call in calls:
+                messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "name": call["function"]["name"],
+                                 "content": f"Not run: the time for looking is over. Write {state.get('what', 'your answer')} "
+                                            "now, from what you found."})
+            with _lock:
+                job["steps"].append({"tool": "loop", "arguments": {}, "ok": True,
+                                     "summary": "asked to look after its time for it: told to write"})
+            if state["refused"] >= 2:
+                skips.update(row=0, rest=True, why="")
+            _update(job_id, status="thinking")
+            continue
         for call in calls:
             name = call["function"]["name"]
             arguments = call["function"].get("arguments") or "{}"
@@ -1280,13 +1621,39 @@ def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline, ca
                 key = (name, json.dumps(json.loads(arguments or "{}"), sort_keys=True))
             except ValueError:
                 key = (name, arguments)
-            if name in LOOKING and key in seen:
-                # the search breaker: the same look again, with nothing changed since: its answer is the same
+            if key == same["key"] and same["row"] >= 4 and name not in CHANGING:
+                # the same call, the same result, four times running: not run a fifth (2026-11-30: one grep 28 times in a
+                # row; no check saw it: it wasn't a look-up tool, it thought nothing between, and a command's time
+                # isn't counted, so the time limit never came)
+                same["row"] += 1
+                result, summary, ok = (
+                    f"Not run: you've made this exact call {same['row']} times in a row and got the same result every "
+                    "time. It won't change. Stop and do something different: make an edit, run a different command, or "
+                    "finish with your answer and say what you couldn't work out."), "the same call again: refused", True
+            elif soft and name in LOOKING:
+                result, summary, ok = ("Not run: no looking this turn. From what you've already seen, make the change "
+                                       "now with an edit tool, or give your answer."), "not run: told to decide", True
+            elif name in LOOKING and key in seen and asked.get(key, 0) >= 2:
+                # (2026-11-30: shown the same 5 lines ten times running, it asked an eleventh)
+                skips["row"] += 1
+                result, summary, ok = (
+                    "Not run: you've had this exact result three times, and it can't change until a file does. Asking "
+                    "again won't help. Do something else now: make the edit you have in mind, go on to the next file, "
+                    "or finish with your note and say what you couldn't settle."), "asked a fourth time: refused", True
+            elif name in LOOKING and key in seen and len(seen[key]) <= 3000:
+                asked[key] = asked.get(key, 0) + 1
+                # the search breaker: the same look again, with nothing changed since. A short result is given again
+                # (it's cheaper than the turns it took to refuse it), and it's told so
+                skips["row"] += 1
+                result, summary, ok = ("(You made this same call before, and nothing has changed since. Here it is "
+                                       "again; now use it: decide, and make the change.)\n" + seen[key],
+                                       "the same as before: shown again", True)
+            elif name in LOOKING and key in seen:
                 skips["row"] += 1
                 result, summary, ok = (
                     "You already made this exact call in this conversation, and nothing has changed since (look back "
-                    "at its result). Don't repeat it: use what you found, try something different, or if what you're "
-                    "looking for isn't there, say so and move on."), "the same as before: skipped", True
+                    "at its result). Don't repeat it: use what you found, ask for just the part you need, or if what "
+                    "you're looking for isn't there, say so and move on."), "the same as before: skipped", True
             elif name == "finder_search" and any(d is finder.DEFINITION for d in definitions):
                 skips["row"] = 0
                 result, summary, ok = finder.tool(job.get("work_folder", ""), arguments)
@@ -1312,13 +1679,25 @@ def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline, ca
                         job["paused"] = ""
                         if job["phase_began"]:
                             job["phase_began"] += took
+            if not summary.endswith("refused"):
+                if key == same["key"] and result == same["result"]:
+                    same["row"] += 1
+                    if same["row"] == 3:
+                        state["loops"] = max(1, state.get("loops", 0))   # (its words picked differently from here)
+                        result += ("\n\n(That's the third time running you've made this exact call and got this exact "
+                                   "result. Don't make it again: act on what it shows.)")
+                else:
+                    same.update(key=key, result=result, row=1)
             if not ok and any(s["tool"] == name and s["arguments"] == _short(arguments) and not s["ok"] for s in job["steps"]):
                 # the same call failed before: say so plainly, or a small model can try it again and again
                 result += " (You tried exactly this before and it failed the same way: do something different.)"
             if name in LOOKING:
-                seen.add(key)
+                if not soft:
+                    seen.setdefault(key, result)
             elif ok:
                 seen.clear()   # (it changed or ran something: looking again isn't a repeat)
+                asked.clear()
+                tools.forget_seen()
             if name in CHANGING and not ok:
                 failed[key] = failed.get(key, 0) + 1
                 if failed[key] >= 2:   # the same failed change again: its next turn without tools, to look first
@@ -1326,6 +1705,26 @@ def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline, ca
             with _lock:
                 job["steps"].append({"tool": name, "arguments": _short(arguments), "summary": summary, "ok": ok})
             messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "name": name, "content": result})
+        left = until[0] - time.time()
+        if (not warned and span >= 240 and 0 < left < span / 4 and messages[-1]["role"] == "tool"
+                and not state.get("wrapped")):
+            # the time check (2026-11-30: a story out of time stops the run, and it couldn't see the clock): told once,
+            # on the end of a tool's result, so it can finish and hand over cleanly
+            warned = True
+            messages[-1]["content"] += (
+                f"\n\n(Time check: about {max(1, round(left / 60))} minutes of your time for this part are left. "
+                + (f"Stop looking soon and write {state.get('what', 'your answer')}." if state.get("then") == "write" else
+                   "Finish the change you're on, leave the files in a state that's right as far as it goes, and give "
+                   "your closing answer before the time runs out: say plainly what's done and what isn't.") + ")")
+            with _lock:
+                job["steps"].append({"tool": "clock", "arguments": {}, "ok": True,
+                                     "summary": f"told it has about {max(1, round(left / 60))} minutes left"})
+        if same["row"] >= 8:
+            with _lock:
+                job["steps"].append({"tool": "loop", "arguments": {}, "ok": True,
+                                     "summary": "made the same call 8 times in a row: this part is ended, not finished"})
+            _say(job_id, "\n\n*(It made the same call 8 times in a row, so this part was ended.)*\n")
+            return "cut"
         if skips["row"] >= 3:
             # the breaker, stronger: three repeats skipped in a row (2026-11-28: one read the same file 19 times), or
             # the same failed change sent twice. Its next turn has no tools, so it works from what it has.
@@ -1336,8 +1735,8 @@ def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline, ca
                 "file's real lines, and the line numbers aren't part of the file. Count the spaces at the start of "
                 "the line. Say exactly what old_text to use, copied from those lines, and what to change it to.)"
                 if edit else
-                "(You keep asking for things you already have. No tools for this turn: from what you've already "
-                "seen, either say exactly what change to make and where, or give your answer.)")})
+                "(You keep asking for things you already have. No looking for this turn: from what you've already "
+                "seen, either say exactly what change to make and where and make it, or give your answer.)")})
             with _lock:
                 job["steps"].append({"tool": "loop", "arguments": {}, "ok": True, "summary":
                                      "the same change failed twice: one turn without tools to look first" if edit else
@@ -1346,11 +1745,67 @@ def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline, ca
     return "cut"
 
 
+def _size(messages: list[dict]) -> int:
+    """About how many tokens a conversation is (its characters over 3.3: near enough for code and prose)."""
+    return int(sum(len(str(x.get("content") or "")) + len(x.get("reasoning_content") or "")
+                   + (len(json.dumps(x["tool_calls"])) if x.get("tool_calls") else 0) for x in messages) / 3.3)
+
+
+def _make_room(job: dict, messages: list[dict]) -> bool:
+    """A conversation past settings' context_tokens: its old tool results are cleared, each left as one line saying what
+    it was (the newest context_keep stay whole), and its old thinking cut to its last lines. All at once, not a little
+    each turn: the model's server keeps what it has read, and a change early in the conversation means reading it all
+    again, so it's done rarely and makes it much shorter. (2026-11-30: a story's conversation reached 195,000 tokens in
+    39 minutes; writing slowed from 40 to 24 tokens a second, and the server twice lost its place and read it all again,
+    3 minutes each. SWE-agent keeps only the last 5 results whole, and did better for it.)"""
+    most = int(settings.get().get("context_tokens") or 0)
+    before = _size(messages)
+    if not most or before < most:
+        return False
+    keep = max(2, int(settings.get().get("context_keep") or 8))
+    results = [i for i, x in enumerate(messages) if x["role"] == "tool"]
+    old = results[:-keep]
+    cleared = 0
+    for i in old:
+        text = str(messages[i].get("content") or "")
+        if len(text) <= 600 or text.startswith("(Cleared"):
+            continue
+        first = text.split("\n", 1)[0][:200]
+        messages[i]["content"] = (f"(Cleared to save room: {messages[i].get('name', 'this tool')}'s result, "
+                                  f"{len(text.splitlines())} lines. It began: {first}\nIf you need it, ask again, for "
+                                  "just the part you need.)")
+        cleared += 1
+    last = old[-1] if old else -1
+    for x in messages[:last + 1]:
+        if x["role"] == "assistant" and len(x.get("reasoning_content") or "") > 1500:
+            x["reasoning_content"] = "(…your earlier thinking, cut to its end)\n" + x["reasoning_content"][-1200:]
+            cleared += 1
+    if not cleared:
+        return False
+    after = _size(messages)
+    with _lock:
+        job["steps"].append({"tool": "room", "arguments": {}, "ok": True, "summary": (
+            f"the conversation was about {before:,} tokens: old results cleared, now about {after:,}")})
+    return True
+
+
 LAST_TURN = ("(Those were your last turns with tools: there are none now, so don't call any. Answer with what you found. "
              "If you were changing something, say plainly what's done and what isn't.)")
 
 
 CALL_START = re.compile(r"<tool_call>\s*(?:<function=|\{)|<function=[\w.\-]+>")
+
+
+def _without_repeats(text: str, most: int = 2, drop=()) -> str:
+    """Its thinking with each line at most twice: what it thought, without going round in circles. drop: lines (as
+    _watch_loop keeps them) left out altogether: the ones it got stuck on."""
+    seen, out = collections.Counter(), []
+    for line in (text or "").split("\n"):
+        norm = " ".join(re.findall(r"[a-z0-9]+", line.lower()))
+        seen[norm] += 1
+        if norm not in drop and (len(norm) < 4 or seen[norm] <= most):
+            out.append(line)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out))
 
 
 def _left_call(text: str) -> bool:
@@ -1371,13 +1826,15 @@ def _put_aside(job: dict, said: str, keep: str = "") -> None:
 
 
 LOOKING = {"list_files", "find_files", "read_file", "search", "finder_search", "read_notes"}
-CHANGING = {"write_file", "replace_in_file", "make_runnable", "delete_file", "move_file"}
+CHANGING = {"write_file", "replace_in_file", "make_runnable", "delete_file", "move_file", "restore_file"}
+STUCK_LINES, STUCK_FEW = 40, 8   # this many lines with no more than so many different ones: stuck
+STUCK_WORDS = re.compile(r"(.{4,60}?)\1{14,}.{0,60}$", re.S)   # the same words 15 times over, up to the end
 LOOP_LINE = 40     # a thought this long or longer counts (shorter ones, "Let's see.", repeat naturally)
 LOOP_TIMES = 3     # the same thought this many times: going round in circles
 LOOP_TIMES_CODE = 5   # a quoted line of code this many times (it comes back while it's worked on, so later)
 LOOP_RECENT = 12_000   # characters of its latest thinking kept for the second opinion (about 3,000 tokens)
 NUMBERED = re.compile(r"^\s*\d+(\s{2,}|\t|[:|]\s)")   # a file's line quoted with its number ("88    bool fired")
-CODE_MARKS = re.compile(r"[;{}]|&&|\|\||==|!=|<=|>=|->|::|\+\+|\+=|-=|\s=\s|^\s*(//|#|return\b)")
+CODE_MARKS = re.compile(r"[;{}]|&&|\|\||==|!=|<=|>=|->|::|\+\+|\+=|-=|\s=\s|^\s*(//|#(?!#+\s)|return\b)")
 
 
 def _code_like(line: str) -> bool:
@@ -1399,14 +1856,27 @@ def _watch_loop(loop: dict, lines: dict, piece: str) -> None:
     somewhere (that line is cleared)."""
     loop["turn"] += piece
     loop["buffer"] += piece
+    window = loop.setdefault("window", collections.deque(maxlen=2 * STUCK_LINES))
+    if len(loop["buffer"]) - loop.get("looked", 0) >= 400:   # (the same words over and over, all on one line)
+        loop["looked"] = len(loop["buffer"])
+        if STUCK_WORDS.search(loop["buffer"][-1500:]):
+            loop["caught"] = loop["stuck"] = True
     loop["recent"] = (loop.get("recent", "") + piece)[-LOOP_RECENT:]
     while "\n" in loop["buffer"]:
         line, loop["buffer"] = loop["buffer"].split("\n", 1)
+        loop["looked"] = 0
         if line.strip().startswith("```"):
             loop["fence"] = not loop.get("fence")
             continue
         code = loop.get("fence") or _code_like(line)
         norm = " ".join(re.findall(r"[a-z0-9]+", line.lower()))
+        if re.search(r"[a-z]{2}", norm):
+            # stuck: only a few different lines, however short, in its last STUCK_LINES (2026-11-30: 2,566 times "Let me
+            # stop and edit files.", too short to count as a thought). Plain enough to need no second opinion.
+            window.append(norm)
+            most, few = (2 * STUCK_LINES, 4) if loop.get("fence") else (STUCK_LINES, STUCK_FEW)
+            if len(window) >= most and len(set(list(window)[-most:])) <= few:
+                loop["caught"] = loop["stuck"] = True
         if code:   # (counted apart: the same line as prose and quoted isn't one thought three times)
             norm = "code: " + re.sub(r"^\d+ ", "", norm)
         if len(norm) >= LOOP_LINE and norm not in loop.setdefault("cleared", set()):

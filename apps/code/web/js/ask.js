@@ -27,6 +27,15 @@ limitMinutes.addEventListener("change", () => {
   limitMinutes.value = n >= 1 && n <= 240 ? n : 20;
   localStorage.setItem("codeai-limit-minutes", limitMinutes.value);
 });
+// Time per story (split): its own number, 20 by default, remembered.
+const storyMinutes = document.getElementById("story-minutes");
+let storyDefault = 20;   // (the setting's: GET api/models)
+const storyTime = () => { const n = Math.round(Number(storyMinutes.value)); return n >= 1 && n <= 240 ? n : storyDefault; };
+storyMinutes.value = localStorage.getItem("codeai-story-minutes") || "20";
+storyMinutes.addEventListener("change", () => {
+  storyMinutes.value = storyTime();
+  localStorage.setItem("codeai-story-minutes", storyMinutes.value);
+});
 const prompt = document.getElementById("prompt");
 const promptLabel = document.getElementById("prompt-label");
 const promptError = document.getElementById("prompt-error");
@@ -139,6 +148,8 @@ export async function loadModels() {
   const res = await fetch("api/models");
   const data = await res.json();
   models = data.models;
+  storyDefault = data.story_minutes || 20;
+  if (!localStorage.getItem("codeai-story-minutes")) storyMinutes.value = storyDefault;
   modelSelect.innerHTML = "";
   if (!models.length) {
     modelSelect.innerHTML = "<option>No models found</option>";
@@ -186,7 +197,8 @@ thinkingSelect.addEventListener("change", () => {
 // ---------- the conversation on screen ----------
 
 // The settings a question was asked with (asking.py keeps them with it), folded away.
-const SETTING_NAMES = { model: "Model", thinking: "Thinking", limit_minutes: "Time limit (min)", can_edit: "Can change files",
+const SETTING_NAMES = { model: "Model", thinking: "Thinking", limit_minutes: "Time limit (min)",
+  story_minutes: "Time per story (min)", can_edit: "Can change files",
   can_run: "Can run commands", folder: "Work folder", build_check: "Build and test", plan_first: "Plan first",
   plan_minutes: "Planning time (min)", research_model: "Research model", research_thinking: "Research thinking",
   one_conversation: "One conversation", worktree: "Worktree", editor_path: "Editor file", picked_up: "Picked up",
@@ -307,7 +319,7 @@ function fillParts(el, a, live) {
 
 // What it looked at: one line per tool it used ("Read ~/Desktop/notes.txt: 40 lines").
 const VERB = { list_files: "Listed", find_files: "Looked for", read_file: "Read", search: "Searched", open_editor: "Opened",
-  delete_file: "Deleted", move_file: "Moved" };
+  delete_file: "Deleted", move_file: "Moved", restore_file: "Put back" };
 
 export function stepText(s) {
   const a = s.arguments || {};
@@ -320,6 +332,9 @@ export function stepText(s) {
   if (s.tool === "budget") return `Thinking budget`;
   if (s.tool === "retry") return `Tried a turn again`;
   if (s.tool === "cut") return `Out of turns`;
+  if (s.tool === "clock") return `Time check`;
+  if (s.tool === "room") return `Made room in the conversation`;
+  if (s.tool === "nothing") return `No file changed`;
   if (s.tool === "final_fix") return `Fix turn after the final check`;
   if (s.tool === "finder_search") return `Asked the project's index "${a.question || a.query || ""}"`;
   if (s.tool === "read_notes") return `Read its notes (${a.action || "list"}${a.turn ? `, turn ${a.turn}` : ""}${a.part ? ` ${a.part}` : ""}${a.query ? ` "${a.query}"` : ""})`;
@@ -637,6 +652,7 @@ form.addEventListener("submit", async (event) => {
         worktree: mode === "advanced" && useWorktree.checked,
         worktree_name: document.getElementById("worktree-name").value.trim(),
         limit_minutes: mode === "advanced" ? Number(limitMinutes.value) || 20 : 20,
+        story_minutes: splitting() ? storyTime() : 0,
         plan_first: mode === "advanced" && !splitting() && document.getElementById("plan-first").checked,
         plan_minutes: planTimeUsed() ? Number(document.getElementById("plan-minutes").value) || 8 : 0,
         research_model: splitting() ? document.getElementById("research-model").value : "",
@@ -732,6 +748,9 @@ const splitBox = document.getElementById("split");
 const splitting = () => mode === "advanced" && splitBox.checked;
 function showSplit() {
   document.getElementById("split-models").hidden = !splitting();
+  // (split: each story's time instead of the time limit)
+  document.getElementById("limit-field").hidden = mode !== "advanced" || splitting();
+  document.getElementById("story-minutes-field").hidden = !splitting();
   // (research always comes first when split: Plan first isn't needed then)
   document.getElementById("plan-first-field").hidden = mode !== "advanced" || splitting();
   showPlanTime();

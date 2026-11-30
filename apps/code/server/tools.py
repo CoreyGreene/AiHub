@@ -31,8 +31,11 @@ from pathlib import Path
 from . import checks, settings, syntax
 
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".cache", "build", "DerivedData", ".Trash"}
-MAX_LIST, MAX_FOUND, MAX_MATCHES = 300, 200, 100
+MAX_LIST, MAX_FOUND, MAX_MATCHES = 300, 200, 50
 MAX_LINES, MAX_BYTES, SEARCH_FILE_BYTES = 800, 200_000, 2_000_000
+READ_LINES = 300   # lines from one read_file that gives no end_line (MAX_LINES when it asks for a range)
+# (2026-11-30: 100 search lines and 800-line reads grew one research to 124,000 tokens. SWE-agent's tests: 50 search
+# results at most and a 100-line file window did better than more.)
 
 
 class ToolError(Exception):
@@ -97,6 +100,57 @@ def browse(raw: str = "", ext: str = "", include_files: bool = False) -> dict:
     return {"path": str(path), "name": path.name, "up": up, "folders": subs, "files": files}
 
 
+def _work() -> Path | None:
+    """The one work folder its tools are fenced to (a task's, a bulk job's), or None with several folders."""
+    scope = getattr(_scope, "folders", None)
+    return Path(scope[0]["path"]) if scope and len(scope) == 1 else None
+
+
+def _show(path) -> str:
+    """A path as the model is shown it: from its work folder when it has one (short, and nothing long to miscopy:
+    2026-11-30, it wrote 3cspacegame for 3dspacegame and lost turns), else in full."""
+    work = _work()
+    path = Path(path)
+    if work is not None and (path == work or work in path.parents):
+        return str(path.relative_to(work)) or "."
+    return str(path)
+
+
+def _miscopied(path: Path) -> Path | None:
+    """A full path that isn't in the work folder but names a folder almost like it (the work folder's name, miscopied):
+    the same file inside the work folder, when it's there."""
+    work = _work()
+    if work is None:
+        return None
+    for i, part in enumerate(path.parts):
+        if part != work.name and difflib.SequenceMatcher(None, part, work.name).ratio() >= 0.8:
+            fixed = work.joinpath(*path.parts[i + 1:])
+            if fixed.exists():
+                return fixed
+    return None
+
+
+def _nearest(path: Path) -> str:
+    """For a path that doesn't exist: the files most like it in the work folder, as a hint."""
+    work = _work()
+    if work is None:
+        return ""
+    names = []
+    for n, p in enumerate(_walk(work)):
+        names.append(str(p.relative_to(work)))
+        if n > 20000:
+            break
+    try:
+        want = str(path.relative_to(work))
+    except ValueError:
+        want = path.name
+    base = [x for x in names if os.path.basename(x).lower() == path.name.lower()]
+    near = base[:3] or difflib.get_close_matches(want, names, n=3, cutoff=0.6) or [
+        x for x in names if os.path.basename(x) in difflib.get_close_matches(
+            path.name, list({os.path.basename(y) for y in names}), n=3, cutoff=0.7)][:3]
+    return f" Did you mean: {', '.join(near)}?" if near else ""
+
+
 def _resolve(raw: str, new_ok: bool = False, new_folders_ok: bool = False) -> Path:
     roots = [Path(f["path"]) for f in folders()]
     if not roots:
@@ -112,8 +166,12 @@ def _resolve(raw: str, new_ok: bool = False, new_folders_ok: bool = False) -> Pa
     if ".git" in path.parts:
         raise ToolError("Git's own folder (.git) is off limits: the user does everything with Git themselves.")
     if not any(path == r or r in path.parents for r in roots):
-        allowed = ", ".join(f["path"] for f in folders())
-        raise ToolError(f"{path} is outside the folders you may look at ({allowed}).")
+        fixed = _miscopied(path)
+        if fixed is None:
+            allowed = ", ".join(f["path"] for f in folders())
+            raise ToolError(f"{path} is outside the folders you may look at ({allowed})."
+                            + (" Give paths from your work folder, like src/main.py." if _work() else ""))
+        path = fixed
     if not path.exists():
         if new_ok and path.parent.is_dir():
             return path
@@ -121,7 +179,8 @@ def _resolve(raw: str, new_ok: bool = False, new_folders_ok: bool = False) -> Pa
             there = next((d for d in path.parents if d.exists()), None)
             if there is not None and there.is_dir() and any(there == r or r in there.parents for r in roots):
                 return path
-        raise ToolError(f"{path} doesn't exist." + (" Its folder doesn't either." if new_ok else ""))
+        raise ToolError(f"{_show(path)} doesn't exist." + (" Its folder doesn't either." if new_ok else "")
+                        + _nearest(path))
     return path
 
 
@@ -145,7 +204,7 @@ def list_files(path: str = "") -> tuple[str, str]:
         except OSError:
             lines.append(p.name)
     more = f"\n... and {len(entries) - MAX_LIST} more" if len(entries) > MAX_LIST else ""
-    text = f"{folder}:\n" + ("\n".join(lines) or "(empty)") + more
+    text = f"{_show(folder)}:\n" + ("\n".join(lines) or "(empty)") + more
     return text, f"{len(entries)} items"
 
 
@@ -162,11 +221,11 @@ def find_files(name: str, path: str = "") -> tuple[str, str]:
     found = []
     for p in _walk(folder):
         if fnmatch.fnmatch(p.name.lower(), pattern.lower()):
-            found.append(str(p))
+            found.append(_show(p))
             if len(found) >= MAX_FOUND:
                 break
     more = f"\n(stopped at {MAX_FOUND})" if len(found) >= MAX_FOUND else ""
-    return ("\n".join(found) or f"No files named like '{name}' under {folder}.") + more, f"{len(found)} found"
+    return ("\n".join(found) or f"No files named like '{name}' under {_show(folder)}.") + more, f"{len(found)} found"
 
 
 def _is_text(path: Path) -> bool:
@@ -182,10 +241,17 @@ def read_file(path: str, start_line: int = 1, end_line: int = 0) -> tuple[str, s
         raise ToolError(f"{file} isn't a text file ({_size(file.stat().st_size)}).")
     lines = file.read_text(encoding="utf-8", errors="replace").splitlines()
     start = max(int(start_line or 1), 1)
-    end = min(int(end_line or 0) or start + MAX_LINES - 1, start + MAX_LINES - 1, len(lines))
+    end = min(int(end_line or 0) or start + READ_LINES - 1, start + MAX_LINES - 1, len(lines))
     body = "\n".join(f"{n:>5}  {lines[n - 1]}" for n in range(start, end + 1))[:MAX_BYTES]
-    note = f"\n(lines {start}-{end} of {len(lines)}; ask for more with start_line)" if end < len(lines) or start > 1 else ""
-    return f"{file}:\n{body}{note}", f"{end - start + 1 if lines else 0} lines"
+    note = (f"\n(lines {start}-{end} of {len(lines)}; for more, give start_line and end_line: up to {MAX_LINES} lines "
+            "at a time. Read only the part you need: search finds the line numbers.)"
+            if end < len(lines) or start > 1 else "")
+    return f"{_show(file)} ({len(lines)} lines):\n{body}{note}", f"{end - start + 1 if lines else 0} lines"
+
+
+def forget_seen() -> None:
+    """A new conversation, or a file changed: no search line counts as already seen (see search)."""
+    _scope.seen = set()
 
 
 def search(pattern: str, path: str = "") -> tuple[str, str]:
@@ -195,26 +261,48 @@ def search(pattern: str, path: str = "") -> tuple[str, str]:
     except re.error as err:
         raise ToolError(f"That pattern isn't a valid regular expression: {err}")
     files = [folder] if folder.is_file() else _walk(folder)
-    matches, rest = [], {}   # rest: past MAX_MATCHES, each file's count (so it knows where else to look)
+    found, counts = [], {}   # every matching line (file, number, text), and each file's count
     for p in files:
         try:
             if p.stat().st_size > SEARCH_FILE_BYTES or not _is_text(p):
                 continue
             for n, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
                 if regex.search(line):
-                    if len(matches) < MAX_MATCHES:
-                        matches.append(f"{p}:{n}: {line.strip()[:200]}")
-                    else:
-                        rest[p] = rest.get(p, 0) + 1
+                    found.append((_show(p), n, line.strip()[:200]))
+                    counts[_show(p)] = counts.get(_show(p), 0) + 1
         except OSError:
             continue
+    if not found:
+        return f"No lines match '{pattern}' under {_show(folder)}.", "0 matches"
+    # Lines an earlier search in this conversation already showed aren't shown again when they're most of the result
+    # (2026-11-30: about 20 overlapping searches in a row; the search breaker only caught the very same call).
+    seen = getattr(_scope, "seen", None)
+    if seen is None:
+        seen = _scope.seen = set()
+    # (They're still shown: 2026-11-30, hidden, it asked again and again, 42 searches for 7 edits. It's only told.)
+    new = [m for m in found if (m[0], m[1]) not in seen]
+    shown = found[:MAX_MATCHES]
+    tail = ""
+    if len(found) >= 10 and len(new) <= len(found) / 5:
+        tail = (f"\n(Nothing much new: {len(found) - len(new)} of these {len(found)} lines were in your earlier "
+                "searches too. You have what searching can tell you here: decide, and make the change.)")
+    seen.update((m[0], m[1]) for m in shown)
+    out, last = [], None
+    for name, n, text in shown:   # (grouped by file: its path once, not on every line)
+        if name != last:
+            out.append(name)
+            last = name
+        out.append(f"  {n}: {text}")
     more = ""
-    if rest:   # (2026-11-29: "stopped at 100" left it guessing what it missed)
+    if len(found) > len(shown):   # (2026-11-29: "stopped at 100" left it guessing what it missed)
+        rest = {}
+        for name, n, _ in found[len(shown):]:
+            rest[name] = rest.get(name, 0) + 1
         where = sorted(rest.items(), key=lambda kv: -kv[1])
-        more = (f"\n(Only the first {MAX_MATCHES} lines are shown. {sum(rest.values())} more in {len(rest)} file(s): "
+        more = (f"\n(Only the first {len(shown)} of {len(found)} matching lines are shown. The rest: "
                 + ", ".join(f"{f} ({k})" for f, k in where[:30]) + (" …" if len(where) > 30 else "")
-                + ". Search a narrower path or pattern to see them.)")
-    return ("\n".join(matches) or f"No lines match '{pattern}' under {folder}.") + more, f"{len(matches) + sum(rest.values())} matches"
+                + ". Search one of those files, or a narrower pattern, to see them.)")
+    return "\n".join(out) + more + tail, f"{len(found)} matches" + (f", {len(new)} new" if tail else "")
 
 
 # ---------- changing files (only with "Can change files" on) ----------
@@ -317,6 +405,28 @@ class Changes:
             folder = folder.parent
         return f"moved to {to}" + (f"; its empty folder {'/'.join(reversed(gone))} went" if gone else "")
 
+    def before(self, path: Path) -> str | None:
+        """A file's text as it was before this answer first changed it (None: not changed by it, or not text)."""
+        entry = next((f for f in self.files if f["path"] == str(path)), None)
+        return entry["before"] if entry and entry["existed"] and entry["before"] else None
+
+    def restore(self, path: Path) -> str:
+        """Put a file back as it was before this answer first changed, deleted or made it."""
+        entry = next((f for f in self.files if f["path"] == str(path)), None)
+        if entry is None:
+            raise ToolError("not changed")
+        if entry["existed"]:
+            path.parent.mkdir(parents=True, exist_ok=True)   # (a deleted file's folder may have gone with it)
+            shutil.copy2(entry["backup"], path)
+            entry.update(after=_sha(path.read_bytes()), diff="")
+            entry.pop("deleted", None)
+            entry.pop("moved_to", None)
+            return "put back as it was before you changed it"
+        if path.exists():
+            path.unlink()
+        entry.update(after="", diff="", deleted=True)
+        return "it was a new file of yours, so it's gone again"
+
     def make_runnable(self, path: Path) -> bool:
         """Mark a file runnable (chmod +x). False if it already was."""
         _refuse_git_script(path, path.read_text(encoding="utf-8", errors="replace"), runnable=True)
@@ -415,6 +525,14 @@ def write_file(path: str, content: str, changes: Changes, runnable: bool = False
     if len(content.encode()) > MAX_WRITE:
         raise ToolError("That's too big to write in one go (1 MB at most).")
     content, numbered = _unnumber(content)
+    was = changes.before(file) if not file.exists() else None
+    if was is not None:
+        # (2026-11-30: refused a short rewrite of a 203-line README, it deleted the file and wrote 17 lines in its place)
+        old, new = len(was.splitlines()), len(content.splitlines())
+        if old >= SHRINK_GUARD and new < old / 2:
+            raise ToolError(f"Not written: {file.name} had {old} lines before you deleted it, and you gave {new}. "
+                            "restore_file puts it back as it was; then change the part you mean to with "
+                            "replace_in_file.")
     if file.is_file() and _is_text(file):
         # the guard (2026-11-28: a model replaced a 261-line file with the 3 lines it meant to change)
         old = len(file.read_text(encoding="utf-8", errors="replace").splitlines())
@@ -426,7 +544,7 @@ def write_file(path: str, content: str, changes: Changes, runnable: bool = False
                             "new file.")
     what = changes.write(file, content, runnable in (True, "true", "True", 1))
     note = " (read_file's line numbers taken off)" if numbered else ""
-    return f"Wrote {file} ({what}){note}.", f"wrote it ({what})"
+    return f"Wrote {_show(file)} ({what}){note}.", f"wrote it ({what})"
 
 
 def delete_file(path: str, changes: Changes) -> tuple[str, str]:
@@ -442,7 +560,7 @@ def delete_file(path: str, changes: Changes) -> tuple[str, str]:
     work = folders()
     top = Path(work[0]["path"]) if len(work) == 1 else file.parent
     what = changes.delete(file, top)
-    return f"Deleted {file} ({what}). It's backed up: Undo puts it back.", what
+    return f"Deleted {_show(file)} ({what}). It's backed up: restore_file puts it back.", what
 
 
 def move_file(path: str, new_path: str, changes: Changes) -> tuple[str, str]:
@@ -462,7 +580,28 @@ def move_file(path: str, new_path: str, changes: Changes) -> tuple[str, str]:
     work = folders()
     top = Path(work[0]["path"]) if len(work) == 1 else file.parent
     what = changes.move(file, to, top)
-    return f"Moved {file} to {to} ({what}). Undo puts it back.", what
+    return f"Moved {_show(file)} to {_show(to)} ({what}). Undo puts it back.", what
+
+
+def restore_file(path: str, changes: Changes) -> tuple[str, str]:
+    """Put one file back as it was before this task changed it: a change gone wrong, or a delete it didn't mean. From
+    its backup; a file changed only by a command (no backup) comes back from the repo's last commit (Code AI reads it:
+    the model still never runs git)."""
+    file = _resolve(path, new_ok=True, new_folders_ok=True)
+    if file.name in GIT_FILES or any(part in NO_WRITE for part in file.parts):
+        raise ToolError(f"{_show(file)} is off limits.")
+    try:
+        what = changes.restore(file)
+    except ToolError:
+        from . import worktrees
+        work = _work()
+        text = worktrees.committed(str(work), str(file.relative_to(work))) if work and work in file.parents else None
+        if text is None:
+            raise ToolError(f"{_show(file)} wasn't changed in this task, so there's nothing to put back.")
+        file.parent.mkdir(parents=True, exist_ok=True)
+        changes.write(file, text)
+        what = "put back as it was when your work began"
+    return f"{_show(file)}: {what}.", what
 
 
 def make_runnable(path: str, changes: Changes) -> tuple[str, str]:
@@ -498,7 +637,7 @@ def replace_in_file(path: str, old_text: str, new_text: str, changes: Changes) -
                           l[:-shift].strip() == "" else l) for l in new_text.strip("\n").split("\n")]
             lines[n:n + len(want)] = new_lines
             what = changes.write(file, "\n".join(lines))
-            return (f"Changed {file} lines {n + 1}-{n + len(want)} ({what}). Your old_text's spaces were off, so it "
+            return (f"Changed {_show(file)} lines {n + 1}-{n + len(want)} ({what}). Your old_text's spaces were off, so it "
                     "was matched line by line.", f"changed lines {n + 1}-{n + len(want)} ({what})")
     if count == 0 and old_text.strip() and "\n" not in old_text.strip():
         # one line, right but for the spaces at its start or end (models often get an indent wrong): if exactly one
@@ -523,7 +662,7 @@ def replace_in_file(path: str, old_text: str, new_text: str, changes: Changes) -
                 new_lines = [line[:have] + new_lines[0].strip()]
             lines[hits[0]:hits[0] + 1] = new_lines
             what = changes.write(file, "\n".join(lines))
-            return (f"Changed {file} line {hits[0] + 1} ({what}). Your old_text's indent was off, so it was matched "
+            return (f"Changed {_show(file)} line {hits[0] + 1} ({what}). Your old_text's indent was off, so it was matched "
                     "by its text and your new lines were put at the file's indent.",
                     f"changed line {hits[0] + 1} ({what}; indent kept)")
     if count == 0:
@@ -536,12 +675,14 @@ def replace_in_file(path: str, old_text: str, new_text: str, changes: Changes) -
             around = "\n".join(f"{k:>5}  {file_lines[k - 1]}" for k in range(max(1, n - 3), min(len(file_lines), n + 3) + 1))
             hint = (f" The closest is near line {n}; the file there (line numbers are read_file's, not part of the "
                     f"file):\n{around}\n")
-        raise ToolError(f"old_text isn't in {file} exactly as given (spaces and line breaks count).{hint} "
-                        "Copy old_text exactly from the file, without the line numbers.")
+        already = (" Your new_text is in the file already: this change may have been made before; read the file "
+                   "before you send it again." if new_text.strip() and new_text.strip() in text else "")
+        raise ToolError(f"old_text isn't in {_show(file)} exactly as given (spaces and line breaks count).{hint} "
+                        f"Copy old_text exactly from the file, without the line numbers.{already}")
     if count > 1:
-        raise ToolError(f"old_text is in {file} {count} times: include more lines around it so it's only once.")
+        raise ToolError(f"old_text is in {_show(file)} {count} times: include more lines around it so it's only once.")
     what = changes.write(file, text.replace(old_text, new_text, 1))
-    return f"Changed {file} ({what}).", f"changed it ({what})"
+    return f"Changed {_show(file)} ({what}).", f"changed it ({what})"
 
 
 def undo(files: list[dict]) -> list[str]:
@@ -568,16 +709,18 @@ def _tool(name, description, properties, required):
         "type": "object", "properties": properties, "required": required}}}
 
 
-_PATH = {"type": "string", "description": "A full path (~ is fine) inside an allowed folder"}
+_PATH = {"type": "string", "description": "A path inside an allowed folder: from your work folder when you have "
+                                           "one (like src/main.py), else a full path (~ is fine)"}
 
 DEFINITIONS = [
     _tool("list_files", "List the files and folders in a folder.", {"path": _PATH}, ["path"]),
     _tool("find_files", "Find files by name anywhere under a folder. * and ? work as wildcards.",
           {"name": {"type": "string"}, "path": _PATH}, ["name", "path"]),
-    _tool("read_file", "Read a text file, with line numbers (800 lines at a time).",
+    _tool("read_file", "Read a text file, with line numbers: 300 lines from start_line, or the range you give "
+          "(start_line to end_line, up to 800 lines).",
           {"path": _PATH, "start_line": {"type": "integer"}, "end_line": {"type": "integer"}}, ["path"]),
     _tool("search", "Search text files under a folder (or one file) for lines matching a regular expression "
-          "(case doesn't matter).", {"pattern": {"type": "string"}, "path": _PATH}, ["pattern", "path"]),
+          "(case doesn't matter). Shows the first 50 matching lines, and counts for the rest.", {"pattern": {"type": "string"}, "path": _PATH}, ["pattern", "path"]),
 ]
 EDIT_DEFINITIONS = [
     _tool("write_file", "Make a new text file, or replace a whole file's text. Read a file before replacing it. "
@@ -591,6 +734,9 @@ EDIT_DEFINITIONS = [
           "becomes new_text. Best for small changes.",
           {"path": _PATH, "old_text": {"type": "string"}, "new_text": {"type": "string"}},
           ["path", "old_text", "new_text"]),
+    _tool("restore_file", "Put one file back exactly as it was before you changed it in this task (every file is "
+          "backed up before its first change): for a change that went wrong, or a file you deleted or overwrote and "
+          "shouldn't have. Then make the change again, properly.", {"path": _PATH}, ["path"]),
 ]
 DELETE_DEFINITION = _tool(
     "delete_file", "Delete a file in your work folder (it's your own worktree). It's backed up first, and Undo puts "
@@ -643,7 +789,8 @@ def run_command(command: str, timeout: int = checks.DEFAULT_TIMEOUT) -> tuple[st
 
 _RUN = {"list_files": list_files, "find_files": find_files, "read_file": read_file, "search": search,
         "run_check": run_check}
-_EDIT = {"write_file": write_file, "replace_in_file": replace_in_file, "make_runnable": make_runnable}
+_EDIT = {"write_file": write_file, "replace_in_file": replace_in_file, "make_runnable": make_runnable,
+         "restore_file": restore_file}
 _KNOWN = {"path", "name", "pattern", "start_line", "end_line", "content", "old_text", "new_text", "runnable",
           "command", "timeout", "new_path"}
 _ALIASES = {"folder": "path", "dir": "path", "directory": "path", "file": "path", "file_path": "path",
@@ -678,6 +825,16 @@ def run(name: str, arguments: str, changes: Changes | None = None, can_run: bool
         if name not in allowed:
             raise ToolError(f"There's no tool called {name}. The tools: {', '.join(allowed)}.")
         # small models sometimes name an argument differently ("folder" for "path"): read it the way it was meant
+        if name == "read_file" and ("offset" in args or "limit" in args):
+            # (2026-11-30: Qwen asked for {offset: 150, limit: 12}, other tools' names for a range; both were dropped,
+            # so it got the file's first 300 lines, three times over)
+            try:
+                first = int(args.get("start_line") or args.get("offset") or 1)
+                args.setdefault("start_line", first)
+                if args.get("limit") and not args.get("end_line"):
+                    args["end_line"] = first + int(args["limit"]) - 1
+            except (TypeError, ValueError):
+                pass
         args = {_ALIASES.get(k, k): v for k, v in args.items()}
         args = {k: v for k, v in args.items() if k in _KNOWN}
         if name in _EDIT or name in ("delete_file", "move_file"):
@@ -720,6 +877,17 @@ def own_worktree(folder: str) -> bool:
     return False
 
 
+RUN_RULE = "After changing files, run something that shows they work, and fix what fails before you finish. "
+CHECK_RULE = "(to test your work; run one after changing files and fix what it reports before you finish)"
+
+
+def for_stories(text: str) -> str:
+    """The instructions for a story of a split task: the project needn't build until the last one, so they mustn't say
+    to fix whatever fails (2026-11-30: told both, Qwen went round in circles over whose errors were whose)."""
+    return text.replace(RUN_RULE, "").replace(CHECK_RULE, "(to see how you stand: what another story will fix fails "
+                                              "until then)")
+
+
 def instructions(can_edit: bool = False, work_folder: str = "", can_run: bool = False, can_build: bool = True,
                  can_delete: bool = False) -> str:
     """What the model is told about itself and the folders, at the start of every question. work_folder: the
@@ -734,24 +902,23 @@ def instructions(can_edit: bool = False, work_folder: str = "", can_run: bool = 
                         "switched off.")
         elif can_run:
             allowed += ("\nYou can run shell commands in it with run_command, to test your work: run what you wrote, "
-                        "run its tests, build it. After changing files, run something that shows they work, and fix "
-                        "what fails before you finish. Commands can't delete or move your files"
+                        "run its tests, build it. " + RUN_RULE + "Commands can't delete or move your files"
                         + (" (delete_file and move_file do that)" if can_delete else "") + ", reach the internet "
                         "or use git. Builds: use all the computer's cores (e.g. cmake --build build -j "
                         f"{os.cpu_count() or 8}) and build only what you need (--target NAME) when you can; time spent "
                         "running commands doesn't count against your time limit.")
         listed = checks.for_folder(work_folder) if can_build else []
         if listed:
-            allowed += ("\nChecks you can run here with run_check (to test your work; run one after changing files "
-                        "and fix what it reports before you finish):\n" + "\n".join(
+            allowed += ("\nChecks you can run here with run_check " + CHECK_RULE + ":\n" + "\n".join(
                             f"  - {c['name']}: {c.get('about') or c['command']}" for c in listed))
     if can_edit:
         rights = (
             "For this question you may also change files, with write_file, replace_in_file and make_runnable, "
             "inside the same folders. Read a file before changing it, change only what the question needs, and "
-            "prefer replace_in_file for small changes. "
+            "prefer replace_in_file for small changes. If a change goes wrong, restore_file puts that file back as it "
+            "was before you touched it (don't look for backups yourself). "
             + ("You may also delete, move and rename files in your work folder (it's your own worktree), with "
-               "delete_file and move_file: each is backed up first and Undo puts it back. " if can_delete
+               "delete_file and move_file: each is backed up first and restore_file puts it back. " if can_delete
                else "Nothing can be deleted or moved. ")
             + "When you're done, say which files you changed (deleted, moved) and what you changed in each.\n"
             "Runnable files: you can mark a file runnable (executable) yourself: write_file with runnable: true, or "

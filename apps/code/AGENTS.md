@@ -54,9 +54,15 @@ python3 start.py            # makes .venv, installs requirements, starts on port
     commands it chooses. **Checks** (`run_check`): commands the user sets per work folder (`checks` in
     settings.local.json), picked by name.
   - Both run in one macOS sandbox (`server/checks.py`, `sandbox-exec`, enforced by the system): writes only in the
-    work folder; no deleting or moving files except in build and cache folders; its `.git` can't be read or
+    work folder; a command the model chose can't delete or move files except in build and cache folders (the user's
+    own checks can: a test may save a file by renaming a new one over it); the user's own folders (Desktop,
+    Documents, Downloads, Pictures, Movies, Music) can't be read outside the work folder; its `.git` can't be read or
     written; git never runs, by any path (a command mentioning git is refused before it starts); no internet; a
     time limit that ends everything it started. Keep these limits in the sandbox, not in the prompt.
+  - **After the work** (`server/jobs.py`): Code AI builds and runs the tests the task's Done when names, with up to
+    `fix_turns` turns to fix what fails. What changed is read from Git by Code AI itself (`worktrees.changed`), so
+    work done with a command counts too. Tests left checking less are flagged, and `restore_file` lets the model put
+    a file back as it was.
 - **Mac first.** It runs models with MLX, on Apple silicon.
 - **Phone first** for the page: every screen works at 375px wide; big tap targets, 16px inputs. Check desktop too.
 - **No browser pop-ups** (`alert`, `confirm`, `prompt`). Ask and tell inside the page.

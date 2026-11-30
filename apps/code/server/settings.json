@@ -39,13 +39,28 @@
   "_max_stories": "With research (split tasks): the most stories it may write. If it writes more, it's asked once to merge them; after that the extra ones become part of the last.",
   "max_stories": 5,
 
+  "_story_minutes": "With research (split tasks): the minutes each story gets (and the fix turn at the end), unless the task says otherwise (Time per story).",
+  "story_minutes": 20,
+
+  "_story_time": "With research (split tasks): a story over many files gets more time: Time per story once for every `files` files it names that exist (rounded up), at most `most` times over. With 5 and 3: up to 5 files 20 minutes, 6 to 10 files 40, more than 10 files 60.",
+  "story_time": {"files": 5, "most": 3},
   "_story_thinking": "With research (split tasks): each story's thinking budget, worked out once the research has written it: per_line tokens for each line in the files its Files: line names (files that exist), at most `most`. The task's Thinking level is the least it gets; a level with no budget stays unlimited. Tasks without research use their Thinking level as it is.",
   "story_thinking": {"per_line": 15, "most": 48000},
+  "_after_budget": "When a split task uses up its thinking budget. write: the research's tools stop answering, and it gets this many more thinking tokens to write the stories. turn: a story gets this many each turn from there on. (Other questions: thinking is turned off.)",
+  "after_budget": {"write": 4000, "turn": 1000},
+
+  "_fix_turns": "When Code AI's final check (the build, then the tests the task's Done when names) fails after the work is done: the most turns the model gets to fix it, each followed by the whole check again. It stops sooner when a turn changes no file. A fix turn can't delete or move files.",
+  "fix_turns": 3,
+  "_story_retries": "With research (split tasks): a story that runs out of its time gets this many more goes (1 or 0), each with the story's time again, told what's changed so far. Still out of time: the run stops there.",
+  "story_retries": 1,
+
   "_max_tokens": "Longest answer, thinking included, in tokens.",
   "max_tokens": 32000,
 
   "_memory": "prompt_cache_size: past conversations the model server keeps ready (each takes memory; the model tests showed 10 can grow to over 100 GB). cache_gb: MLX's cache of freed memory.",
   "prompt_cache_size": 2,
+  "_vlm_reuse": "Models run in mlx-vlm (Qwen3.8 Flash Next): keep what they've read of a conversation, so each turn reads only what's new. About ten times less reading; some GB more memory. Off: they read the whole conversation again every turn. Used when the model next loads.",
+  "vlm_reuse": true,
   "cache_gb": 4,
   "_headroom_gb": "Memory left free when a model loads. Talk's model stays loaded beside another one only while this much is still free; else it's let go to make room.",
   "headroom_gb": 16,
@@ -55,6 +70,14 @@
   "loop_judge_thinking": "short",
   "_loop_judge_gap": "The fewest tokens the working model writes between two second opinions. A line that keeps coming up sooner waits for its check (it isn't cut meanwhile). The judge sees its own earlier verdicts, so there's no limit on how many.",
   "loop_judge_gap": 1000,
+
+  "_context_tokens": "How long one conversation may get (about, in tokens) before Code AI makes room: tool results older than the newest context_keep are cleared, each left as one line saying what it was, and old thinking is cut to its end. The model reads the shorter conversation through once, then carries on. 0 = never (a long story then gets slower and slower).",
+  "context_tokens": 80000,
+  "context_keep": 8,
+  "_keep_thinking": "Models run in mlx-vlm (Qwen3.8 Flash Next): each turn's thinking goes back to the model with that turn, for the rest of the conversation, as its template expects. It then sees what it already worked out instead of working it out again. Off: it sees only what it looked at and did.",
+  "keep_thinking": true,
+  "_loop_presence_penalty": "Models run in mlx-vlm: once the loop check has caught a part going round in circles, the rest of that part is written with this presence penalty (Qwen's makers: 0 to 2 reduces endless repetition; higher can hurt the answer). 0 = never.",
+  "loop_presence_penalty": 1.0,
 
   "_max_queue": "Most questions waiting or being answered at once.",
   "max_queue": 100,

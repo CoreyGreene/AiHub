@@ -11,6 +11,8 @@ const tilde = (p) => (p || "").replace(/^\/Users\/[^/]+/, "~");
 const folderName = (p) => (p || "").split("/").filter(Boolean).pop() || p;
 
 let models = [];
+let storyDefault = 20;   // Time per story: the setting's
+const minutes = (id, otherwise) => Math.max(1, Math.min(240, Math.round(Number($(id).value) || otherwise)));
 let editing = null;      // the task the pop-up is changing (null = adding one)
 let folder = "";         // the pop-up's work folder
 let timer = 0;
@@ -134,7 +136,8 @@ function row(t, index, count) {
   meta.className = "task-meta muted small";
   const where = t.worktree_made ? `${tilde(t.worktree_made.path)} (new worktree)`
     : t.folder ? tilde(t.folder) + (t.worktree ? ` → worktree "${t.worktree_name}"` : "") : "all your folders";
-  meta.textContent = `${modelName(t.model)} · ${t.limit_minutes} min · ${where}`;
+  const time = t.research_model || t.resume ? `${t.story_minutes} min a story` : `${t.limit_minutes} min`;
+  meta.textContent = `${modelName(t.model)} · ${time} · ${where}`;
   main.append(title, meta);
   if (t.resume && t.state !== "done") {   // (picked up: its earlier research's stories, from one of them on)
     const picked = document.createElement("span");
@@ -291,6 +294,7 @@ $("tasks-stop").addEventListener("click", () => act(() => api("api/tasks-stop", 
 async function loadModels() {
   const data = await api("api/models").catch(() => ({ models: [] }));
   models = data.models || [];
+  storyDefault = data.story_minutes || 20;
   const select = $("task-model");
   select.innerHTML = "";
   for (const m of models) select.add(new Option(m.name, m.id));
@@ -316,6 +320,8 @@ const leastLabel = (label, least) => least ? label.replace(/\bup to\b/i, "at lea
 $("task-model").addEventListener("change", () => showThinking());
 function showTaskSplit() {
   $("task-split-models").hidden = !$("task-split").checked;
+  $("task-limit-field").hidden = $("task-split").checked;   // (split: each story's time instead)
+  $("task-story-minutes-field").hidden = !$("task-split").checked;
   $("task-model-label").textContent = $("task-split").checked ? "Working model" : "Model";
   $("task-thinking-label").textContent = $("task-split").checked ? "Minimum thinking, each story" : "Thinking";
   $("task-thinking-least").hidden = !$("task-split").checked;
@@ -408,6 +414,7 @@ async function openDialog(task) {
   select.value = models.some((m) => m.id === t.model) ? t.model : select.dataset.default;
   showThinking(task ? t.thinking : "medium");   // (a new task: Medium thinking, the user's default for tasks)
   $("task-limit").value = t.limit_minutes || 20;
+  $("task-story-minutes").value = t.story_minutes || storyDefault;
   $("task-plan-minutes").value = t.plan_minutes || 8;
   $("task-prompt").value = t.prompt || "";
   $("task-worktree").checked = !!t.worktree;
@@ -439,7 +446,7 @@ $("task-form").addEventListener("submit", async (event) => {
   const body = {
     prompt: $("task-prompt").value.trim(), model: $("task-model").value,
     thinking: $("task-thinking-field").hidden ? "" : $("task-thinking").value,
-    limit_minutes: Math.max(1, Math.min(240, Math.round(Number($("task-limit").value) || 20))),
+    limit_minutes: minutes("task-limit", 20), story_minutes: minutes("task-story-minutes", storyDefault),
     plan_minutes: taskPlanTimeUsed() ? Math.max(1, Math.min(240, Math.round(Number($("task-plan-minutes").value) || 8))) : 0,
     folder, worktree: $("task-worktree").checked, worktree_name: $("task-worktree-name").value.trim(),
     can_edit: $("task-can-edit").checked, plan_first: $("task-plan-first").checked && !$("task-split").checked,
@@ -586,7 +593,7 @@ async function openPickup(task) {
   for (const m of models) select.add(new Option(m.name, m.id));
   select.value = models.some((m) => m.id === task.model) ? task.model : models[0]?.id || "";
   pickupThinking(task.thinking);
-  $("pickup-limit").value = task.limit_minutes || 20;
+  $("pickup-limit").value = task.story_minutes || storyDefault;
   $("pickup-start").value = "";
   numberStories();
   $("pickup-start").value = String(data.worktree_there ? data.start_at : 1);
@@ -605,7 +612,7 @@ $("pickup-form").addEventListener("submit", async (event) => {
   const body = {
     stories, start_at: Number($("pickup-start").value) || 1, model: $("pickup-model").value,
     thinking: $("pickup-thinking-field").hidden ? "" : $("pickup-thinking").value,
-    limit_minutes: Math.max(1, Math.min(240, Math.round(Number($("pickup-limit").value) || 20))),
+    story_minutes: minutes("pickup-limit", storyDefault),
   };
   try {
     await api(`api/tasks/${pickingUp.task.id}/pickup`, "POST", body);

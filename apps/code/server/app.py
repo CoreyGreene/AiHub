@@ -50,7 +50,7 @@ async def model_list() -> dict:
     found = [{"id": m["id"], "name": m["name"], "note": m.get("note", ""), "thinking": settings.thinking(m)}
              for m in settings.models()]
     return {"models": found, "default": found[0]["id"] if found else None,
-            "folders": tools.folders()}
+            "folders": tools.folders(), "story_minutes": settings.story_minutes()}
 
 
 class AskRequest(BaseModel):
@@ -67,6 +67,7 @@ class AskRequest(BaseModel):
     research_model: str = ""  # Split research and work (Advanced): this model writes the stories, `model` does them
     one_conversation: bool = False  # ...the working model in one conversation through all of them
     research_thinking: str = ""  # ...the research model's own thinking level ("" = Thinking's)
+    story_minutes: float = 0  # Time per story (Advanced, split): each story's minutes; 0 = the setting's
     plan_minutes: float = 0   # Planning time (Advanced): minutes to write the plan; 0 = the time limit
     build_check: bool = True  # Build and test to check its work (Advanced): off, it doesn't build or run tests
     plan_first: bool = False  # Plan first (Advanced): a short plan, then each step fresh (jobs.py)
@@ -82,7 +83,8 @@ async def ask(req: AskRequest) -> dict:
         return asking.start(req.prompt, req.model, req.thinking, req.can_edit, req.folder, req.can_run,
                             req.limit_minutes, req.worktree, req.conversation, req.source, req.editor_path,
                             req.worktree_name, req.plan_first, req.build_check, req.plan_minutes,
-                            req.research_model, req.one_conversation, req.research_thinking)
+                            req.research_model, req.one_conversation, req.research_thinking,
+                            story_minutes=req.story_minutes)
     except asking.AskError as err:
         raise HTTPException(err.status, str(err)) from err
 
@@ -138,7 +140,7 @@ async def task_stories(task_id: str) -> dict:
 
 @app.post("/api/tasks/{task_id}/pickup")
 async def task_pickup(task_id: str, request: Request) -> dict:
-    """Back in the list from its earlier research: {stories, start_at, model?, thinking?, limit_minutes?}."""
+    """Back in the list from its earlier research: {stories, start_at, model?, thinking?, story_minutes?}."""
     return _tasks(tasks.pickup, task_id, await request.json())
 
 

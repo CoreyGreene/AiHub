@@ -814,6 +814,8 @@ button.task-main { cursor: pointer; }
 
 /* The stories list beside the prompt (story-view.js placeNav): the conversation in two columns */
 .thread-wrap { min-width: 0; }
+/* (the question lines up with the answer under it, full width, beside the stories) */
+.thread-wrap.has-side .question { justify-self: stretch; max-width: none; }
 .thread-wrap.has-side { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 18px; align-items: start; }
 #thread-side { position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow-y: auto; }
 #thread-side .story-nav { flex-direction: column; overflow: visible; padding: 0 6px 0 0; border-right: 1px solid var(--line); }

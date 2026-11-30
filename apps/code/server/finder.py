@@ -99,6 +99,8 @@ def search(work_folder: str, question: str, limit: int = 8) -> list[dict] | None
             if not path.startswith(project["inside"] + "/"):
                 continue
             path = path[len(project["inside"]) + 1:]
+        if not os.path.exists(os.path.join(work_folder, path)):   # (deleted since it was indexed)
+            continue
         note = re.sub(r"\s+", " ", (f.get("note") or "").split("Key words:")[0]).strip()
         out.append({"path": path, "lines": f.get("lines") or "", "note": note[:300]})
     return out
