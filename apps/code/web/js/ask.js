@@ -7,7 +7,7 @@ import { refreshStatus } from "./status.js";
 import { mmss, setClock } from "./clock.js";
 import { fillConvId } from "./conv-id.js";
 import { fillStories } from "./story-view.js";
-import { keepPlace, setHTML, setText } from "./live.js";
+import { followThinking, keepPlace, setHTML, setText } from "./live.js";
 import { fillResearchThinking } from "./research.js";
 import { pick } from "./picker.js";
 import { connectEditor, editorHasDraft, editorPath, openEditor, setEditorBusy } from "./editor.js";
@@ -267,7 +267,10 @@ function fillAnswer(el, a, live) {
 function fillParts(el, a, live) {
   const thinking = el.querySelector(".thinking");
   thinking.hidden = !(a.thinking || "").trim();
+  const followed = followThinking(thinking, el.querySelector(".thinking-text"), !!live && a.status === "thinking",
+    !live || a.status === "answering");
   setText(el.querySelector(".thinking-text"), a.thinking || "");
+  followed();
   el.querySelector(".live-dot").hidden = !(live && a.status === "thinking");
   el.querySelector(".thinking-label").textContent = live && a.status === "thinking" ? "Thinking…" : "Thinking";
   showSteps(el, a.steps || [], live && a.status === "looking");
@@ -314,7 +317,7 @@ function fillParts(el, a, live) {
     note.textContent = a.message;
     meta.append(note);
   }
-  fillStories(el, a, live, { render, setHTML, setText, stepText, keepPlace });
+  fillStories(el, a, live, { render, setHTML, setText, stepText, keepPlace, followThinking });
 }
 
 // What it looked at: one line per tool it used ("Read ~/Desktop/notes.txt: 40 lines").
@@ -726,6 +729,8 @@ let formHidden = localStorage.getItem("codeai-hide-form") === "1";
 function showForm() {
   const hidden = formHidden && !!conversation;
   document.getElementById("view-ask").classList.toggle("form-hidden", hidden);
+  // (on a phone, an open conversation comes first and the form after it, to ask a follow-up: app.css)
+  document.getElementById("view-ask").classList.toggle("has-conversation", !!conversation);
   formToggle.hidden = !conversation;
   formToggle.textContent = hidden ? "Show settings" : "Hide settings";
   formToggle.setAttribute("aria-expanded", String(!hidden));

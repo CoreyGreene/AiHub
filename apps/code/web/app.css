@@ -832,3 +832,9 @@ button.task-main { cursor: pointer; }
 .check-pick { min-height: 44px; padding: 0 14px; border-radius: 22px; border: 1px solid var(--line, #3a3f4b); background: transparent;
   color: inherit; font: inherit; font-size: 0.95rem; cursor: pointer; }
 .check-pick.is-on { background: var(--accent); border-color: transparent; color: #fff; }
+
+/* Ask on a phone: an open conversation first (the question, its thinking as it goes, the answer), the form after it
+   for a follow-up. On a wide screen they're side by side, as ever. */
+@media (max-width: 799px) {
+  #view-ask.has-conversation .create-area > #ask-chat { order: -1; }
+}

@@ -94,7 +94,10 @@ function fillPane(pane, part, h) {
   // its own thinking, steps and loop checks
   const thinking = q(".sv-thinking");
   thinking.hidden = !part.thinking?.trim();
+  const followed = h.followThinking ? h.followThinking(thinking, q(".sv-thinking .thinking-text"), !!part.thinkingLive,
+    !part.thinkingLive) : () => {};
   h.setText(q(".sv-thinking .thinking-text"), part.thinking || "");
+  followed();
   q(".sv-thinking .live-dot").hidden = !part.thinkingLive;
   h.setText(q(".sv-thinking-label"), part.thinkingLive ? "Its thinking…" : "Its thinking");
   const steps = part.steps || [];

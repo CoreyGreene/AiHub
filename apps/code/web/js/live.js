@@ -91,3 +91,24 @@ export function keepPlace(el, { hold = true } = {}) {
     el.style.minHeight = short > 0 ? `${Math.ceil(needs + short)}px` : "";
   };
 }
+
+// Its thinking, shown as it thinks (the user, 2026-11-30: on the phone there was no seeing how a question was getting
+// on). fold: the <details>; box: the text in it. Before the text is changed, call this; after, call what it returns.
+// While it's thinking the fold is opened by itself and kept at its newest line (if that's where the reader is); when
+// it starts to answer, or is done, it closes again. Once the reader opens or closes it themselves, it's left to them.
+export function followThinking(fold, box, thinkingNow, over) {
+  if (!fold._watched) {
+    fold._watched = true;
+    fold.querySelector("summary").addEventListener("click", () => { fold._theirs = true; });
+  }
+  const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+  return () => {
+    if (fold._theirs) {
+      if (thinkingNow && fold.open && atEnd) box.scrollTop = box.scrollHeight;
+      return;
+    }
+    if (thinkingNow && !fold.open) { fold.open = true; fold._auto = true; box.scrollTop = box.scrollHeight; }
+    else if (thinkingNow && atEnd) box.scrollTop = box.scrollHeight;
+    else if (over && fold._auto && fold.open) { fold.open = false; fold._auto = false; }
+  };
+}
