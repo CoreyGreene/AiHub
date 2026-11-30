@@ -5,6 +5,8 @@
 import { render } from "./markdown.js";
 import { refreshStatus } from "./status.js";
 import { mmss, setClock } from "./clock.js";
+import { fillConvId } from "./conv-id.js";
+import { fillStories } from "./story-view.js";
 import { fillResearchThinking } from "./research.js";
 import { pick } from "./picker.js";
 import { connectEditor, editorHasDraft, editorPath, openEditor, setEditorBusy } from "./editor.js";
@@ -33,6 +35,7 @@ const stopButton = document.getElementById("stop-button");
 const chat = document.getElementById("ask-chat");
 const thread = document.getElementById("thread");
 const title = document.getElementById("result-title");
+const resultId = document.getElementById("result-id");   // the conversation's GUID
 
 const POLL_MS = 400;
 let models = [];
@@ -181,7 +184,25 @@ thinkingSelect.addEventListener("change", () => {
 
 // ---------- the conversation on screen ----------
 
-function questionEl(text, from, edits, folder, runs) {
+// The settings a question was asked with (asking.py keeps them with it), folded away.
+const SETTING_NAMES = { model: "Model", thinking: "Thinking", limit_minutes: "Time limit (min)", can_edit: "Can change files",
+  can_run: "Can run commands", folder: "Work folder", build_check: "Build and test", plan_first: "Plan first",
+  plan_minutes: "Planning time (min)", research_model: "Research model", research_thinking: "Research thinking",
+  one_conversation: "One conversation", worktree: "Worktree", editor_path: "Editor file", picked_up: "Picked up",
+  story_thinking: "Thinking per story", loop_judge: "Loop check's second opinion", loop_judge_thinking: "Its thinking" };
+
+function settingsEl(asked) {
+  const box = document.createElement("details");
+  box.className = "asked-settings";
+  box.innerHTML = `<summary>Settings</summary><pre></pre>`;
+  const show = (v) => (v && typeof v === "object" ? JSON.stringify(v) : v === true ? "yes" : v === false ? "no" : String(v));
+  box.querySelector("pre").textContent = Object.entries(asked)
+    .filter(([, v]) => v !== "" && v !== null && v !== undefined)
+    .map(([k, v]) => `${SETTING_NAMES[k] || k}: ${show(v)}`).join("\n");
+  return box;
+}
+
+function questionEl(text, from, edits, folder, runs, asked) {
   const el = document.createElement("div");
   el.className = "question";
   const tags = [from === "claude" ? "Claude asked" : "", folder ? `in ${folderName(folder)}` : "",
@@ -193,6 +214,7 @@ function questionEl(text, from, edits, folder, runs) {
     el.append(tag);
   }
   el.append(text);
+  if (asked) el.append(settingsEl(asked));
   return el;
 }
 
@@ -200,12 +222,19 @@ function questionEl(text, from, edits, folder, runs) {
 function answerEl() {
   const el = document.createElement("div");
   el.className = "answer-box";
+  // (a stories run: the stories on the left, the one picked on the right; story-view.js. The whole run, as it always
+  // was, is run-all: first in the box, so the lookups below find its parts, not the picked story's)
   el.innerHTML = `
+    <div class="story-layout"><nav class="story-nav" hidden></nav><section class="story-main"><div class="run-all">
     <details class="thinking" hidden><summary><span class="live-dot" hidden></span><span class="thinking-label">Thinking</span></summary>
       <div class="thinking-text"></div></details>
     <details class="thinking steps" hidden><summary class="steps-label"></summary><ol class="steps-list"></ol></details>
-    <section class="plan-box" hidden><h3 class="plan-head"></h3><p class="plan-why muted small"></p><ol class="plan-list"></ol></section>
+    <details class="thinking loop-checks" hidden><summary class="loop-checks-label"></summary><ol class="loop-checks-list"></ol></details>
+    <section class="plan-box" hidden><h3 class="plan-head"></h3><p class="plan-why muted small"></p>
+      <div class="plan-now" hidden><div class="plan-now-title"></div><p class="plan-now-detail"></p></div>
+      <details class="plan-all"><summary class="plan-all-label"></summary><ol class="plan-list"></ol></details></section>
     <div class="answer"></div>
+    </div><div class="story-pane" hidden></div></section></div>
     <div class="changes" hidden>
       <details class="thinking"><summary class="changes-label"></summary><div class="changes-list"></div></details>
       <div class="changes-actions"><button type="button" class="button small-button undo-button">Undo these changes</button>
@@ -230,6 +259,7 @@ function fillAnswer(el, a, live) {
   el.querySelector(".live-dot").hidden = !(live && a.status === "thinking");
   el.querySelector(".thinking-label").textContent = live && a.status === "thinking" ? "Thinking…" : "Thinking";
   showSteps(el, a.steps || [], live && a.status === "looking");
+  showLoopChecks(el, a.loop_checks || []);
   showPlan(el, a.plan, live);
   showChanges(el, a, live);
   const answer = el.querySelector(".answer");
@@ -271,10 +301,12 @@ function fillAnswer(el, a, live) {
     note.textContent = a.message;
     meta.append(note);
   }
+  if (fillStories(el, a, live, { render, setHTML, stepText })) el.querySelector(".plan-box").hidden = true;
 }
 
 // What it looked at: one line per tool it used ("Read ~/Desktop/notes.txt: 40 lines").
-const VERB = { list_files: "Listed", find_files: "Looked for", read_file: "Read", search: "Searched", open_editor: "Opened" };
+const VERB = { list_files: "Listed", find_files: "Looked for", read_file: "Read", search: "Searched", open_editor: "Opened",
+  delete_file: "Deleted", move_file: "Moved" };
 
 export function stepText(s) {
   const a = s.arguments || {};
@@ -286,7 +318,9 @@ export function stepText(s) {
   if (s.tool === "loop_check") return `Second opinion on a repeated thought`;
   if (s.tool === "budget") return `Thinking budget`;
   if (s.tool === "retry") return `Tried a turn again`;
+  if (s.tool === "final_fix") return `Fix turn after the final check`;
   if (s.tool === "finder_search") return `Asked the project's index "${a.question || a.query || ""}"`;
+  if (s.tool === "read_notes") return `Read its notes (${a.action || "list"}${a.turn ? `, turn ${a.turn}` : ""}${a.part ? ` ${a.part}` : ""}${a.query ? ` "${a.query}"` : ""})`;
   return `${VERB[s.tool] || s.tool} ${where}`;
 }
 
@@ -302,6 +336,39 @@ function showSteps(el, steps, live) {
     const li = document.createElement("li");
     li.textContent = `${stepText(s)}: ${s.summary}`;
     if (!s.ok) li.className = "step-failed";
+    list.append(li);
+  }
+}
+
+// The loop check's second opinions (jobs.py _second_opinion): when, the repeated line, the verdict and its reason,
+// and the judge's own thinking, folded away.
+function showLoopChecks(el, checks) {
+  const box = el.querySelector(".loop-checks");
+  box.hidden = !checks.length;
+  if (!checks.length) return;
+  const loops = checks.filter((c) => c.verdict !== "progress").length;
+  el.querySelector(".loop-checks-label").textContent =
+    `Loop checks: ${checks.length} (${checks.length - loops} progress, ${loops} loop)`;
+  const key = JSON.stringify(checks.map((c) => c.n));
+  const list = el.querySelector(".loop-checks-list");
+  if (list._key === key) return;   // (live: redrawn only when there's a new one, so an open one stays open)
+  list._key = key;
+  list.innerHTML = "";
+  for (const c of checks) {
+    const li = document.createElement("li");
+    li.className = c.verdict === "progress" ? "is-progress" : "is-loop";
+    const verdict = c.verdict ? c.verdict.toUpperCase() : "LOOP (line count)";
+    li.innerHTML = `<span class="loop-verdict"></span> <span class="loop-reason"></span><span class="loop-line"></span>`;
+    li.querySelector(".loop-verdict").textContent = `${c.minutes} min · ${verdict}`;
+    li.querySelector(".loop-reason").textContent = c.reason || c.why || "";
+    li.querySelector(".loop-line").textContent =
+      `The line: "${c.line}" · ${c.by}${c.seconds ? `, ${c.seconds} s` : ""}${c.reason && c.why ? ` · ${c.why}` : ""}`;
+    if (c.judge_thinking) {
+      const more = document.createElement("details");
+      more.innerHTML = `<summary>Its thinking</summary><pre></pre>`;
+      more.querySelector("pre").textContent = c.judge_thinking;
+      li.append(more);
+    }
     list.append(li);
   }
 }
@@ -350,7 +417,7 @@ function showPlan(el, plan, live) {
     : plan.phase === "done" ? `Stories: all ${steps.length} done`
     : plan.phase === "unable" ? `Stories: stopped, ${doneCount} of ${steps.length} done`
     : plan.phase === "stopped" ? `Stories: you stopped it, ${doneCount} of ${steps.length} done`
-    : working >= 0 && live ? `Story ${working + 1} of ${steps.length}` : `Stories: ${doneCount} of ${steps.length} done`)
+    : `Stories: ${doneCount} of ${steps.length} done`)
     : plan.phase === "planning" ? (live ? "Making a plan…" : "Plan (not finished)")
     : plan.phase === "done" ? `Plan: all ${steps.length} steps done`
     : plan.phase === "unable" ? `Plan: stopped, ${doneCount} of ${steps.length} steps done`
@@ -360,6 +427,22 @@ function showPlan(el, plan, live) {
     ? `${plan.size ? `Sized as a ${plan.size} job. ` : ""}Researched by ${plan.research}, done by ${plan.work}, in order: one that fails stops the run. The stories are the researcher's: read only.`
     : plan.first ? `Planned first, as asked: each step done fresh (up to ${plan.minutes || 20} minutes each).`
       : `It worked ${plan.minutes || 20} minutes without finishing, so it stopped, made this plan, and does each step fresh (${plan.minutes || 20} minutes each).`;
+  // The story being worked on, on its own with what it's to do; the whole list folded under "All N stories", so the
+  // list doesn't read as that story's own steps (the user, 2026-11-29).
+  const now = el.querySelector(".plan-now");
+  const current = stories && live && working >= 0 ? steps[working] : null;
+  now.hidden = !current;
+  if (current) {
+    now.querySelector(".plan-now-title").textContent = `Now: story ${working + 1} of ${steps.length}: ${current.text}`;
+    now.querySelector(".plan-now-detail").textContent = current.detail || "";
+  }
+  const all = el.querySelector(".plan-all");
+  all.classList.toggle("plain", !current);   // (nothing being worked on: the list as it is, not folded)
+  if (!current) all.open = true;
+  const counts = {};
+  for (const x of steps) counts[x.state] = (counts[x.state] || 0) + 1;
+  el.querySelector(".plan-all-label").textContent = `All ${steps.length} ${noun} (` +
+    Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(", ") + ")";
   const list = el.querySelector(".plan-list");
   // (redrawn every update while it's live: the Details you opened stay open)
   const opened = new Set([...list.querySelectorAll(".plan-step")].map((li, i) =>
@@ -398,7 +481,8 @@ function showChanges(el, a, live) {
     `${a.undone ? "Undone: changed" : "Changed"} ${files.length} file${files.length > 1 ? "s" : ""}`;
   setHTML(el.querySelector(".changes-list"), files
     .map((f) => {
-      const tags = [f.existed ? "" : "new", f.runnable ? "made runnable" : ""].filter(Boolean).join(", ");
+      const tags = [f.moved_to ? "moved" : f.deleted ? "deleted" : f.moved_from ? "moved here" : f.existed ? "" : "new",
+        f.runnable ? "made runnable" : ""].filter(Boolean).join(", ");
       const head = `**${tilde(f.path)}**${tags ? ` (${tags})` : ""}`;
       return render(f.diff ? `${head}\n\n\`\`\`diff\n${f.diff}\n\`\`\`` : head);
     })
@@ -416,7 +500,7 @@ thread.addEventListener("click", async (event) => {
   if (!button.dataset.sure) {
     button.dataset.sure = "1";
     button.textContent = "Yes, put the files back";
-    note.textContent = "This puts every file this answer changed back as it was (new files are removed).";
+    note.textContent = "This puts every file this answer changed back as it was (new files are removed, deleted ones come back).";
     return;
   }
   button.disabled = true;
@@ -432,7 +516,16 @@ thread.addEventListener("click", async (event) => {
   note.textContent = data.notes.join(" ");
 });
 
+// The stories list beside the prompt (story-view.js puts it there): gone with the conversation it was for.
+function clearSide() {
+  const side = document.getElementById("thread-side");
+  side.replaceChildren();
+  side.hidden = true;
+  side.parentElement.classList.remove("has-side");
+}
+
 function clearThread(text = "Your answer will show up here.") {
+  clearSide();
   thread.innerHTML = "";
   const p = document.createElement("p");
   p.className = "empty muted";
@@ -442,6 +535,7 @@ function clearThread(text = "Your answer will show up here.") {
 
 function showConversationState() {
   newButton.hidden = !conversation;
+  fillConvId(resultId, conversation);
   // the Ask tab goes back to this conversation (from History or Settings)
   document.querySelector('.tab[data-view="ask"]').href = address(conversation);
   // switching sub-tab keeps the conversation
@@ -718,10 +812,11 @@ export async function showAsk(parts = []) {
   const conv = await res.json();
   conversation = conv.id;
   title.textContent = conv.title;
+  clearSide();
   thread.innerHTML = "";
   if (conv.task) thread.append(taskJsonEl(conv.task));
   for (const m of conv.messages) {
-    if (m.role === "user") thread.append(questionEl(m.content, m.from, m.can_edit, m.folder, m.can_run));
+    if (m.role === "user") thread.append(questionEl(m.content, m.from, m.can_edit, m.folder, m.can_run, m.settings));
     else {
       const el = answerEl();
       el.dataset.index = conv.messages.indexOf(m);

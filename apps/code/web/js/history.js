@@ -1,3 +1,5 @@
+import { convIdEl } from "./conv-id.js";
+
 // The History tab: every past conversation, newest first. Open carries it on in Ask; Delete asks first (in the
 // page, no pop-ups).
 
@@ -22,6 +24,7 @@ function row(c, names) {
   const questions = `${c.questions} question${c.questions === 1 ? "" : "s"}`;
   open.querySelector("span").textContent =
     `${c.task ? "Task queue · " : ""}${names[c.model] || c.model} · ${questions} · ${when(c.updated)}`;
+  open.append(convIdEl(c.id));
   el.querySelector(".danger").addEventListener("click", () => askToDelete(el, c));
   return el;
 }

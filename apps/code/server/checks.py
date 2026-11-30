@@ -113,12 +113,26 @@ def find(work: str, name: str) -> dict | None:
     return None
 
 
+def gone(work: str, name: str) -> str:
+    """A check found by its pattern whose "exists" file (e.g. "tests/{name}.cpp") isn't in the work folder: that
+    file's path, else "". (2026-11-29: a story deleted hoverboardTest, its Done when said no hoverboardTest is left,
+    and the test, named there, was run after it: "No rule to make target", and the run stopped.)"""
+    for c in for_folder(work):
+        if (c.get("pattern") and c.get("exists") and re.fullmatch(c["pattern"], name or "")
+                and not any(c["name"].lower() == (name or "").lower() for c in for_folder(work))):
+            want = c["exists"].replace("{name}", name)
+            return "" if (Path(work).expanduser() / want).exists() else want
+    return ""
+
+
 def named_in(work: str, text: str) -> list[str]:
-    """The checks text names (a task's "Done when" line): "build" when it says build, then each test it names."""
+    """The checks text names (a task's "Done when" line): "build" when it says build, then each test it names
+    (not one whose file is gone: see gone())."""
     out = []
     for c in for_folder(work):
         if c.get("pattern"):
-            out += [w for w in re.findall(r"[\w.\-]+", text) if re.fullmatch(c["pattern"], w) and w not in out]
+            out += [w for w in re.findall(r"[\w.\-]+", text)
+                    if re.fullmatch(c["pattern"], w) and w not in out and not gone(work, w)]
         elif re.search(rf"\b{re.escape(c['name'])}\b", text, re.I) and c["name"] not in out:
             out.append(c["name"])
     return out
@@ -130,6 +144,9 @@ def run(work: str, name: str) -> tuple[str, str]:
     if found is None:
         names = ", ".join(c["name"] for c in for_folder(work)) or "none"
         raise CheckError(f"There's no check called {name!r} here. The checks: {names}.")
+    missing = gone(work, name)
+    if missing:
+        raise CheckError(f"{name} isn't in the project ({missing} doesn't exist), so there's nothing to run.")
     waited = ""
     if BUILDING.search(found["command"]):
         from . import worktrees   # (a new worktree's background build: wait for it, not race it)
@@ -149,6 +166,27 @@ def passes(work: str, name: str) -> tuple[bool, str]:
     return summary.endswith("passed"), output
 
 
+# Programs a model's command may not run: debuggers and tools that need the user's password or OK (2026-11-29: Qwen
+# ran lldb, macOS asked for the password in a box on the screen, and the run waited until the user typed it).
+NEEDS_YOU = {"sudo", "su", "doas", "lldb", "gdb", "debugserver", "dtrace", "dtruss", "sample", "spindump", "leaks",
+             "heap", "vmmap", "malloc_history", "xctrace", "instruments", "security", "osascript", "passwd", "dscl",
+             "launchctl", "tccutil", "csrutil", "systemsetup", "open"}
+PREFIXES = {"time", "nohup", "env", "exec", "command", "xcrun", "nice", "caffeinate", "then", "do", "else", "!"}
+
+
+def needs_you(command: str) -> str:
+    """The first program in command (in any of its parts: ; && || | $( ) and backticks) that needs the user: its
+    name, else ""."""
+    for part in re.split(r"[;&|\n`]|\$\(|\(|\)", command or ""):
+        words = part.split()
+        while words and (words[0] in PREFIXES or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=\S*", words[0])
+                         or (words[0].startswith("-") and words[0] != "-") or words[0].isdigit()):
+            words = words[1:]   # (time, env FOO=1, nice -n 5 ... in front of the program itself)
+        if words and words[0].rsplit("/", 1)[-1] in NEEDS_YOU:
+            return words[0].rsplit("/", 1)[-1]
+    return ""
+
+
 def run_command(work: str, command: str, timeout: int = DEFAULT_TIMEOUT) -> tuple[str, str]:
     """A command the model chose (Can run commands), in the work folder, in the same sandbox as the checks.
     Returns (output for the model, a short summary)."""
@@ -157,6 +195,11 @@ def run_command(work: str, command: str, timeout: int = DEFAULT_TIMEOUT) -> tupl
         raise CheckError("Give the command to run.")
     if GIT_WORD.search(command):
         raise CheckError("Git isn't allowed: the user does everything with Git themselves.")
+    blocked = needs_you(command)
+    if blocked:
+        raise CheckError(f"{blocked} can't run here: it needs the user (their password, or their OK in a box on the "
+                         "screen), and they're not watching. Debug another way: run the test or program and read its "
+                         "output, add prints (printf, fprintf(stderr, ...)) and run it again, or read the code.")
     waited = ""
     if BUILDING.search(command):
         if timeout <= DEFAULT_TIMEOUT:

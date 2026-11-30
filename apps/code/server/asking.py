@@ -60,15 +60,30 @@ def start(prompt: str, model: str = "", thinking: str = "", can_edit: bool = Fal
                 editor_path = tools.editor_file(editor_path)["path"]
         except (tools.ToolError, OSError) as err:
             raise AskError(400, str(err)) from err
+    limit = max(1.0, min(float(limit_minutes or 20), 240.0))
+    plan = max(0.0, min(float(plan_minutes or 0), 240.0))
     conv_id = conversation or history.create(prompt, model_id)["id"]
+    # every setting this question was asked with, in its record (History shows them)
+    asked = {"model": model_id, "thinking": thinking or "", "limit_minutes": limit, "can_edit": bool(can_edit),
+             "can_run": bool(work and can_run), "folder": work, "build_check": bool(build_check),
+             "plan_first": bool(plan_first), "plan_minutes": plan, "research_model": research_model or "",
+             "research_thinking": research_thinking or "", "one_conversation": bool(one_conversation),
+             "worktree": {"path": made["path"], "branch": made["branch"], "made_from": made["from"],
+                          "existing": made["existing"]} if made else None,
+             "editor_path": editor_path or "", "picked_up": {"start_at": resume.get("start_at"),
+                                                             "from": resume.get("from", "")} if resume else None,
+             "story_thinking": settings.get().get("story_thinking") if research_model or resume else None,
+             "loop_judge": settings.get().get("loop_judge") or "",
+             "loop_judge_thinking": settings.get().get("loop_judge_thinking") or ""}
     history.add(conv_id, {"role": "user", "content": prompt, "from": source, "can_edit": can_edit,
-                          "folder": work, "can_run": bool(work and can_run), "time": time.time()})
+                          "folder": work, "can_run": bool(work and can_run), "time": time.time(),
+                          "settings": asked})
     try:
         job_id = jobs.submit(conv_id, model_id, prompt, source, thinking, can_edit, work_folder=work,
                              can_run=can_run, editor_path=editor_path,
-                             limit_minutes=max(1.0, min(float(limit_minutes or 20), 240.0)), plan_first=plan_first,
+                             limit_minutes=limit, plan_first=plan_first,
                              build_check=build_check,
-                             plan_minutes=max(0.0, min(float(plan_minutes or 0), 240.0)),
+                             plan_minutes=plan,
                              research_model=research_model, one_conversation=one_conversation,
                              research_thinking=research_thinking, resume=resume)
     except jobs.QueueFull as err:

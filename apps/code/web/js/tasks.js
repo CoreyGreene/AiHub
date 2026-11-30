@@ -4,6 +4,7 @@
 
 import { pick } from "./picker.js";
 import { fillResearchThinking } from "./research.js";
+import { convIdEl } from "./conv-id.js";
 
 const $ = (id) => document.getElementById(id);
 const tilde = (p) => (p || "").replace(/^\/Users\/[^/]+/, "~");
@@ -169,6 +170,7 @@ function row(t, index, count) {
       + fc.results.map((r) => `${r.name} ${r.passed ? "✓" : "✗"}`).join(", ");
     main.append(check);
   }
+  if (t.conversation) main.append(convIdEl(t.conversation));   // (its run's GUID: History's record)
   if (t.message) {
     const note = document.createElement("span");
     note.className = "task-note small";

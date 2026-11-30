@@ -97,7 +97,7 @@ def browse(raw: str = "", ext: str = "", include_files: bool = False) -> dict:
     return {"path": str(path), "name": path.name, "up": up, "folders": subs, "files": files}
 
 
-def _resolve(raw: str, new_ok: bool = False) -> Path:
+def _resolve(raw: str, new_ok: bool = False, new_folders_ok: bool = False) -> Path:
     roots = [Path(f["path"]) for f in folders()]
     if not roots:
         raise ToolError("No folders are allowed (settings.local.json: folders).")
@@ -117,6 +117,10 @@ def _resolve(raw: str, new_ok: bool = False) -> Path:
     if not path.exists():
         if new_ok and path.parent.is_dir():
             return path
+        if new_folders_ok:   # (move_file: its new folders are made, inside the allowed ones)
+            there = next((d for d in path.parents if d.exists()), None)
+            if there is not None and there.is_dir() and any(there == r or r in there.parents for r in roots):
+                return path
         raise ToolError(f"{path} doesn't exist." + (" Its folder doesn't either." if new_ok else ""))
     return path
 
@@ -257,7 +261,7 @@ class Changes:
             backup = folder / f"{len(self.files)}-{path.name}"
             shutil.copy2(path, backup)
             entry["backup"] = str(backup)
-            entry["before"] = path.read_text(encoding="utf-8", errors="replace")
+            entry["before"] = path.read_text(encoding="utf-8", errors="replace") if _is_text(path) else ""
         self.files.append(entry)
         return entry
 
@@ -282,6 +286,37 @@ class Changes:
         removed = sum(1 for l in entry["diff"].splitlines() if l.startswith("-"))
         return f"+{added} -{removed} lines" + (", made runnable" if made else "")
 
+    def delete(self, path: Path, top: Path) -> str:
+        """Delete a file, backed up first like any change (Undo puts it back); folders it leaves empty go too, up to
+        top (the work folder)."""
+        entry = self._entry(path)
+        lines = len(entry["before"].splitlines())
+        path.unlink()
+        entry.update(after="", deleted=True)
+        entry["diff"] = "\n".join("-" + l for l in entry["before"].splitlines())[:20000] if entry["before"] else ""
+        gone, folder = [], path.parent
+        while folder != top and top in folder.parents and not any(folder.iterdir()):
+            folder.rmdir()
+            gone.append(folder.name)
+            folder = folder.parent
+        return f"deleted ({lines} lines)" + (f"; its empty folder {'/'.join(reversed(gone))} too" if gone else "")
+
+    def move(self, path: Path, to: Path, top: Path) -> str:
+        """Move (rename) a file, as a delete and a new file, both kept (Undo takes the new one away and puts the old
+        one back); folders it leaves empty go too, up to top (the work folder)."""
+        old = self._entry(path)
+        new = self._entry(to)
+        to.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(path), str(to))
+        old.update(after="", deleted=True, moved_to=str(to), diff=f"(moved to {to})")
+        new.update(after=_sha(to.read_bytes()), moved_from=str(path), diff=f"(moved from {path})")
+        gone, folder = [], path.parent
+        while folder != top and top in folder.parents and not any(folder.iterdir()):
+            folder.rmdir()
+            gone.append(folder.name)
+            folder = folder.parent
+        return f"moved to {to}" + (f"; its empty folder {'/'.join(reversed(gone))} went" if gone else "")
+
     def make_runnable(self, path: Path) -> bool:
         """Mark a file runnable (chmod +x). False if it already was."""
         _refuse_git_script(path, path.read_text(encoding="utf-8", errors="replace"), runnable=True)
@@ -301,7 +336,7 @@ class Changes:
 
     def summary(self) -> list[dict]:
         """What the page and History keep: path, new or changed, made runnable, the diff, and what Undo needs."""
-        keys = ("path", "existed", "backup", "after", "diff", "runnable")
+        keys = ("path", "existed", "backup", "after", "diff", "runnable", "deleted", "moved_to", "moved_from")
         return [{k: f[k] for k in keys if k in f} for f in self.files]
 
 
@@ -394,6 +429,42 @@ def write_file(path: str, content: str, changes: Changes, runnable: bool = False
     return f"Wrote {file} ({what}){note}.", f"wrote it ({what})"
 
 
+def delete_file(path: str, changes: Changes) -> tuple[str, str]:
+    """Delete one file in the work folder (only offered in a worktree of the model's own: run's can_delete)."""
+    file = _resolve(path)
+    if file.is_dir():
+        raise ToolError(f"{file} is a folder: delete the files in it one by one (an empty folder goes with its "
+                        "last file).")
+    if file.name in GIT_FILES or any(part in NO_WRITE for part in file.parts):
+        raise ToolError(f"{file} is never deleted ({', '.join(sorted(NO_WRITE))} and Git's files are off limits).")
+    if not file.is_file():
+        raise ToolError(f"{file} isn't a regular file.")
+    work = folders()
+    top = Path(work[0]["path"]) if len(work) == 1 else file.parent
+    what = changes.delete(file, top)
+    return f"Deleted {file} ({what}). It's backed up: Undo puts it back.", what
+
+
+def move_file(path: str, new_path: str, changes: Changes) -> tuple[str, str]:
+    """Move or rename one file in the work folder (only offered in a worktree of the model's own: can_delete)."""
+    file = _resolve(path)
+    if file.is_dir():
+        raise ToolError(f"{file} is a folder: move the files in it one by one (an empty folder goes with its last "
+                        "file).")
+    if not file.is_file():
+        raise ToolError(f"{file} isn't a regular file.")
+    to = _resolve(new_path, new_ok=True, new_folders_ok=True)
+    for f in (file, to):
+        if f.name in GIT_FILES or any(part in NO_WRITE for part in f.parts):
+            raise ToolError(f"{f} is off limits ({', '.join(sorted(NO_WRITE))} and Git's files are never changed).")
+    if to.exists():
+        raise ToolError(f"{to} is there already: it isn't replaced. Pick another name, or delete it first.")
+    work = folders()
+    top = Path(work[0]["path"]) if len(work) == 1 else file.parent
+    what = changes.move(file, to, top)
+    return f"Moved {file} to {to} ({what}). Undo puts it back.", what
+
+
 def make_runnable(path: str, changes: Changes) -> tuple[str, str]:
     file = _resolve(path)
     _check_writable(file)
@@ -483,6 +554,7 @@ def undo(files: list[dict]) -> list[str]:
             notes.append(f"{path} was changed again since, so it was left as it is.")
             continue
         if f["existed"]:
+            path.parent.mkdir(parents=True, exist_ok=True)   # (a deleted file's folder may have gone with it)
             shutil.copy2(f["backup"], path)
             notes.append(f"{path} is back as it was.")
         elif now is not None:
@@ -520,6 +592,15 @@ EDIT_DEFINITIONS = [
           {"path": _PATH, "old_text": {"type": "string"}, "new_text": {"type": "string"}},
           ["path", "old_text", "new_text"]),
 ]
+DELETE_DEFINITION = _tool(
+    "delete_file", "Delete a file in your work folder (it's your own worktree). It's backed up first, and Undo puts "
+    "it back. One file at a time; a folder left empty goes with its last file.", {"path": _PATH}, ["path"])
+MOVE_DEFINITION = _tool(
+    "move_file", "Move or rename a file in your work folder (it's your own worktree): path becomes new_path (its "
+    "folders are made as needed). Undo puts it back. One file at a time; a folder left empty goes with its last "
+    "file. It doesn't change what refers to the file: update those yourself.",
+    {"path": _PATH, "new_path": {"type": "string", "description": "Where it goes: the new path, its new name"}},
+    ["path", "new_path"])
 EDITOR_DEFINITION = _tool("open_editor", "Open an existing text file in the user's live editor. "
                           "Use read_file separately for its contents.", {"path": _PATH}, ["path"])
 CHECK_DEFINITION = _tool(
@@ -564,20 +645,22 @@ _RUN = {"list_files": list_files, "find_files": find_files, "read_file": read_fi
         "run_check": run_check}
 _EDIT = {"write_file": write_file, "replace_in_file": replace_in_file, "make_runnable": make_runnable}
 _KNOWN = {"path", "name", "pattern", "start_line", "end_line", "content", "old_text", "new_text", "runnable",
-          "command", "timeout"}
+          "command", "timeout", "new_path"}
 _ALIASES = {"folder": "path", "dir": "path", "directory": "path", "file": "path", "file_path": "path",
             "filename": "path", "query": "pattern", "regex": "pattern", "text": "content",
             "old": "old_text", "new": "new_text", "old_string": "old_text", "new_string": "new_text",
-            "executable": "runnable", "cmd": "command", "shell": "command"}
+            "executable": "runnable", "cmd": "command", "shell": "command", "to": "new_path",
+            "destination": "new_path", "dest": "new_path", "new_name": "new_path", "target": "new_path"}
 
 
 def run(name: str, arguments: str, changes: Changes | None = None, can_run: bool = False,
-        open_editor=None, can_build: bool = True) -> tuple[str, str, bool]:
+        open_editor=None, can_build: bool = True, can_delete: bool = False) -> tuple[str, str, bool]:
     """Run a tool the model asked for: (result for the model, a short summary for the page, ok). changes: this
     answer's Changes when it may change files, else None. can_run: it may run commands (run_command)."""
     try:
         args = json.loads(arguments or "{}") if isinstance(arguments, str) else dict(arguments or {})
-        allowed = {**_RUN, **(_EDIT if changes else {}), **({"run_command": run_command} if can_run else {})}
+        allowed = {**_RUN, **(_EDIT if changes else {}), **({"run_command": run_command} if can_run else {}),
+                   **({"delete_file": delete_file, "move_file": move_file} if changes and can_delete else {})}
         if open_editor is not None:
             def open_file(path: str) -> tuple[str, str]:
                 file = editor_file(path)["path"]
@@ -590,14 +673,14 @@ def run(name: str, arguments: str, changes: Changes | None = None, can_run: bool
                 str(args.get("command") or args.get("cmd") or "")))):
             raise ToolError("Building and running tests is switched off for this question: the user will build and "
                             "check it. Finish with what you changed instead.")
-        if name in _EDIT and not changes:
+        if name in (*_EDIT, "delete_file", "move_file") and not changes:
             raise ToolError("Changing files is switched off for this question: say what you would change instead.")
         if name not in allowed:
             raise ToolError(f"There's no tool called {name}. The tools: {', '.join(allowed)}.")
         # small models sometimes name an argument differently ("folder" for "path"): read it the way it was meant
         args = {_ALIASES.get(k, k): v for k, v in args.items()}
         args = {k: v for k, v in args.items() if k in _KNOWN}
-        if name in _EDIT:
+        if name in _EDIT or name in ("delete_file", "move_file"):
             args["changes"] = changes
         text, summary = allowed[name](**args)
         if name in ("write_file", "replace_in_file"):
@@ -625,7 +708,20 @@ def _with_syntax(raw: str, text: str, summary: str) -> tuple[str, str]:
             f"{summary}; syntax broken")
 
 
-def instructions(can_edit: bool = False, work_folder: str = "", can_run: bool = False, can_build: bool = True) -> str:
+def own_worktree(folder: str) -> bool:
+    """Is this folder in a git worktree (a checkout made beside the main one: its .git is a file, not a folder)?
+    There the model may delete files (delete_file): it's its own branch, and the user reviews it before merging."""
+    if not folder:
+        return False
+    here = Path(folder).expanduser().resolve()
+    for d in (here, *here.parents):
+        if (d / ".git").exists():
+            return (d / ".git").is_file()
+    return False
+
+
+def instructions(can_edit: bool = False, work_folder: str = "", can_run: bool = False, can_build: bool = True,
+                 can_delete: bool = False) -> str:
     """What the model is told about itself and the folders, at the start of every question. work_folder: the
     conversation's one folder (its tools see only that one; the page's Work folder)."""
     allowed = "\n".join(f"- {f['name']}: {f['path']}" for f in folders()) or "- (none)"
@@ -639,7 +735,8 @@ def instructions(can_edit: bool = False, work_folder: str = "", can_run: bool = 
         elif can_run:
             allowed += ("\nYou can run shell commands in it with run_command, to test your work: run what you wrote, "
                         "run its tests, build it. After changing files, run something that shows they work, and fix "
-                        "what fails before you finish. Commands can't delete or move your files, reach the internet "
+                        "what fails before you finish. Commands can't delete or move your files"
+                        + (" (delete_file and move_file do that)" if can_delete else "") + ", reach the internet "
                         "or use git. Builds: use all the computer's cores (e.g. cmake --build build -j "
                         f"{os.cpu_count() or 8}) and build only what you need (--target NAME) when you can; time spent "
                         "running commands doesn't count against your time limit.")
@@ -652,8 +749,11 @@ def instructions(can_edit: bool = False, work_folder: str = "", can_run: bool = 
         rights = (
             "For this question you may also change files, with write_file, replace_in_file and make_runnable, "
             "inside the same folders. Read a file before changing it, change only what the question needs, and "
-            "prefer replace_in_file for small changes. Nothing can be deleted. When you're done, say which files "
-            "you changed and what you changed in each.\n"
+            "prefer replace_in_file for small changes. "
+            + ("You may also delete, move and rename files in your work folder (it's your own worktree), with "
+               "delete_file and move_file: each is backed up first and Undo puts it back. " if can_delete
+               else "Nothing can be deleted or moved. ")
+            + "When you're done, say which files you changed (deleted, moved) and what you changed in each.\n"
             "Runnable files: you can mark a file runnable (executable) yourself: write_file with runnable: true, or "
             "make_runnable for a file that's already there. Scripts with a #! first line, and .command, .sh and "
             ".zsh files, are marked runnable anyway. On this Mac, double-clicking a .py file opens it in an editor, "

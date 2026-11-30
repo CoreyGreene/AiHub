@@ -27,7 +27,7 @@
     "low": {"label": "Low: thinks the least", "template": {"reasoning_effort": "low"}}
   },
 
-  "_checks": "Commands the model may run to test its work, per work folder: {\"<folder>\": [{\"name\", \"command\", \"about\", \"timeout\"}]}. Set in settings.local.json (this machine's paths). The model picks one by name (run_check); each runs in the work folder inside a macOS sandbox: it can only write in that folder (never its .git), has no internet, and can't run git. A command that mentions git is never run.",
+  "_checks": "Commands the model may run to test its work, per work folder: {\"<folder>\": [{\"name\", \"command\", \"about\", \"timeout\"}]}. Set in settings.local.json (this machine's paths). The model picks one by name (run_check); each runs in the work folder inside a macOS sandbox: it can only write in that folder (never its .git), has no internet, and can't run git. A command that mentions git is never run. A check with a \"pattern\" (a regex) runs any name it matches, {name} filled in (a project's tests by name); its \"exists\" (e.g. \"tests/{name}.cpp\") skips a name whose file isn't there (a test a task deleted).",
   "checks": {},
 
   "_folders": "Folders the model may look at (read only), each {name, path}. Set in settings.local.json, since they're this machine's paths.",
@@ -50,6 +50,8 @@
   "loop_judge": "gemma-26b",
   "_loop_judge_thinking": "How much the second opinion thinks before it answers (a thinking level). With none it all but guessed; \"short\" (1,000 tokens) takes it some seconds more.",
   "loop_judge_thinking": "short",
+  "_loop_judge_gap": "The fewest tokens the working model writes between two second opinions. A line that keeps coming up sooner waits for its check (it isn't cut meanwhile). The judge sees its own earlier verdicts, so there's no limit on how many.",
+  "loop_judge_gap": 1000,
 
   "_max_queue": "Most questions waiting or being answered at once.",
   "max_queue": 100,

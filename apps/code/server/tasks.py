@@ -194,6 +194,23 @@ def _last_plan(conv_id: str) -> tuple[dict | None, str, list]:
     return None, "", []
 
 
+WORK_HEAD = "\n---\n**Work ("   # (jobs._split: where an answer's research ends and the stories' work begins)
+
+
+def _research_part(answer: str) -> str:
+    """An answer's research: its stories as written, without the work that followed (each story's report, the
+    final check). (2026-11-29: the last story ran on to the answer's end, so a pick-up's story 8 carried the earlier
+    run's failures and final check, and the model would have read them as its story.)"""
+    return (answer or "").split(WORK_HEAD, 1)[0]
+
+
+def _clean_detail(detail: str) -> str:
+    """A story's text without anything of a run after it (picked up from a run that carried one in already)."""
+    for cut in (WORK_HEAD, "\n---\n**Final check", "\n**Final check"):
+        detail = (detail or "").split(cut, 1)[0]
+    return detail.strip()
+
+
 def stories_of(task_id: str) -> dict:
     """A finished task's stories from its last run, to pick it up from: {stories: [{title, detail, state}], size,
     suggested start (the first not done)}."""
@@ -205,10 +222,11 @@ def stories_of(task_id: str) -> dict:
         raise TaskError("Its last run has no stories to pick up from (it had no research, or it stopped first).")
     steps = plan["steps"]
     # (runs before 2026-11-29 kept only a story's first 2,000 characters: the whole one, from the research's answer)
-    written = {x["title"]: x["detail"] for x in jobs._read_stories(answer)}
+    written = {x["title"]: _clean_detail(x["detail"]) for x in jobs._read_stories(_research_part(answer))}
     for x in steps:
-        if len(written.get(x.get("text"), "")) > len(x.get("detail", "")):
-            x = x.update(detail=written[x["text"]])
+        x["detail"] = _clean_detail(x.get("detail", ""))
+        if len(written.get(x.get("text"), "")) > len(x["detail"]):
+            x.update(detail=written[x["text"]])
     first = next((k for k, x in enumerate(steps, 1) if x.get("state") != "done"), len(steps))
     return {"stories": [{"title": x.get("text", ""), "detail": x.get("detail", ""), "state": x.get("state", "")}
                         for x in steps], "size": plan.get("size", ""), "start_at": first,
@@ -234,7 +252,7 @@ def pickup(task_id: str, data: dict) -> dict:
         stories = []
         for x in data.get("stories") or []:
             title = str(x.get("title") or "").strip()
-            detail = str(x.get("detail") or "").strip()
+            detail = _clean_detail(str(x.get("detail") or ""))
             if title or detail:
                 stories.append({"title": title or detail.split("\n", 1)[0][:80], "detail": detail})
         if not stories:

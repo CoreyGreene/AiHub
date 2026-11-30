@@ -19,6 +19,7 @@ import traceback
 import uuid
 
 from . import checks, finder, history, models, settings, tools
+from . import notes as notebook   # (read_notes: "notes" is a local name in places here)
 
 KEEP = 50  # finished jobs remembered for the page to collect
 
@@ -71,6 +72,7 @@ def submit(conv_id: str | None, model_id: str, prompt: str, source: str = "you",
             "build_check": bool(build_check),   # Build and test to check its work (Advanced): off, it doesn't build   # Plan first (Advanced): the plan and its steps from the start
             "began": None, "phase_began": None, "paused": "",   # paused: the command it's running (not counted)   # when it started answering, and its current part (try, plan, step)
             "plan": None,   # the 20-minute rule's plan, once it has one: {phase, steps: [{text, state}]}
+            "loop_checks": [],   # the loop check's second opinions, each with its reason (saved with the answer)
         }
         _jobs[job_id].update(bulk or {})
         if work_folder:
@@ -244,8 +246,10 @@ def _answer(job_id: str, job: dict):
         _update(job_id, status="stopped", message="Stopped before it started.")
         return
     m = settings.model(job["model"]) or {}
+    # in a worktree of its own it may delete, move and rename files too (backed up, undoable: the user, 2026-11-29)
+    job["can_delete"] = bool(job["can_edit"] and tools.own_worktree(job.get("work_folder", "")))
     instructions = tools.instructions(job["can_edit"], job.get("work_folder", ""), job.get("can_run", False),
-                                      job.get("build_check", True))
+                                      job.get("build_check", True), job["can_delete"])
     has_editor = bool(job["conversation"]) and job["source"] == "you"
     if has_editor:
         instructions += ("\nUse open_editor when the user asks to open or show a file for live editing. "
@@ -254,13 +258,24 @@ def _answer(job_id: str, job: dict):
             instructions += f"\nThe user has this file open in the editor: {json.dumps(job['editor_path'])}."
     messages = [{"role": "system", "content": instructions}]
     messages += job["messages"] if job["messages"] is not None else _conversation(job["conversation"])
-    definitions = tools.DEFINITIONS + (tools.EDIT_DEFINITIONS if job["can_edit"] else [])
+    definitions = tools.DEFINITIONS + (tools.EDIT_DEFINITIONS if job["can_edit"] else []) + (
+        [tools.DELETE_DEFINITION, tools.MOVE_DEFINITION] if job["can_delete"] else [])
     if has_editor:
         definitions = definitions + [tools.EDITOR_DEFINITION]
     if job.get("build_check", True) and checks.for_folder(job.get("work_folder", "")):
         definitions = definitions + [tools.CHECK_DEFINITION]
     if job.get("can_run"):
         definitions = definitions + [tools.COMMAND_DEFINITION]
+    earlier = notebook.earlier_turns(job["conversation"]) if job["messages"] is None else 0
+    if earlier:   # a follow-up: its notes from the earlier turns, a tool to read them (notes.py)
+        definitions = definitions + [notebook.DEFINITION]
+        instructions += (   # (the plan and story conversations start from these instructions too)
+            f"\nThis conversation's ID is {job['conversation']}. It has {earlier} earlier turn"
+            f"{'' if earlier == 1 else 's'}: above you see only the questions and your answers, but your full notes "
+            "from them are kept (what you thought, the steps you took, what you changed, the settings), and "
+            "read_notes reads them. When you're asked about an earlier answer, or need what you found then, read "
+            "your notes before you answer.")
+        messages[0]["content"] = instructions
     work = job.get("work_folder", "")
     if finder.project_for(work):   # the project has a Finder index: where to look, before it starts, and the tool
         question = next((x["content"] for x in reversed(messages) if x["role"] == "user"), job["prompt"])
@@ -297,6 +312,9 @@ def _answer(job_id: str, job: dict):
         _save_answer(job, "stopped")
         return
     checked = _final_check(job_id, job, question)
+    if checked and not checked["passed"] and finish not in ("unable", "stopped", "lost") and not job["stop"].is_set():
+        # (the work's all done, and the final check failed: one turn to fix it, then the check again)
+        checked = _final_fix(job_id, job, instructions, definitions, state, has_editor, question, checked) or checked
     if _claims_changes(job):   # (2026-11-28: one said "I modified main.cpp" after 12 failed edits)
         _say(job_id, "\n\n> ⚠ **It says it changed files, but no file was changed.** Its edits failed: check the "
                      "steps above before trusting this answer.")
@@ -318,7 +336,7 @@ def _answer(job_id: str, job: dict):
     _save_answer(job, "done")
 
 
-def _final_check(job_id: str, job: dict, question: str) -> dict | None:
+def _final_check(job_id: str, job: dict, question: str, again: bool = False) -> dict | None:
     """Once it has finished, and changed files: Code AI itself builds the project and runs the tests its "Done when"
     names (the user, 2026-11-28: tasks run at night and are checked in the morning, so every one ends with a build,
     whether or not the model ran one). Its results go at the end of the answer and in job["final_check"]:
@@ -333,8 +351,12 @@ def _final_check(job_id: str, job: dict, question: str) -> dict | None:
     if not names:
         return None
     _update(job_id, status="checking")
-    _say(job_id, "\n\n---\n**Final check (Code AI, after it finished):**\n")
-    results = []
+    with _lock:   # (where the stories end in the run's steps and thinking: the page's "After the stories")
+        if job.get("plan") and not again:
+            job["plan"].update(after_steps_at=len(job["steps"]), after_thinking_at=len(job["thinking"]))
+    _say(job_id, "\n\n---\n**Final check again (after the fix turn):**\n" if again else
+         "\n\n---\n**Final check (Code AI, after it finished):**\n")
+    results, reports = [], []
     for name in names:
         if job["stop"].is_set():
             break
@@ -344,13 +366,46 @@ def _final_check(job_id: str, job: dict, question: str) -> dict | None:
         if not passed:
             tail = "\n".join(output.strip().splitlines()[-15:])
             _say(job_id, f"\n\n```\n{tail}\n```\n")
+            reports.append(f"{name}:\n{_check_report(output)}")
             if name == "build":
                 break   # (no tests without a build)
     checked = {"passed": bool(results) and all(r["passed"] for r in results) and len(results) == len(names),
                "results": results}
     with _lock:
         job["final_check"] = checked
+        job["final_report"] = "\n\n".join(reports)   # (for the fix turn: kept off the saved result)
     return checked
+
+
+def _final_fix(job_id, job, instructions, definitions, state, has_editor, question, checked) -> dict | None:
+    """The final check failed after all the work was done: one turn to fix it, in a fresh conversation (the task,
+    the files it changed, the check's report), on the time limit's clock, then the final check again (the user,
+    2026-11-29: tests only at the end, and a chance to go back and fix what they find). None if it was stopped."""
+    m = settings.model(job["model"]) or {}
+    work = job.get("work_folder", "")
+    changed = sorted({os.path.relpath(f["path"], work) if work and f["path"].startswith(work) else f["path"]
+                      for f in (job["changes"].summary() if job["changes"] else [])})
+    failed = ", ".join(r["name"] for r in checked["results"] if not r["passed"])
+    _say(job_id, f"\n\n---\n**Fix turn: the final check failed ({failed}).**\n\n")
+    _update(job_id, status="thinking", message=f"The final check failed ({failed}): one turn to fix it.",
+            phase_began=time.time())
+    with _lock:
+        job["steps"].append({"tool": "final_fix", "arguments": {}, "ok": True,
+                             "summary": f"the final check failed ({failed}): one turn to fix it"})
+    _fresh_thinking(job, m, state)
+    text = (f"{question}\n\n(The work on this task is done: its changes are already in the folder. Files changed: "
+            f"{', '.join(changed) or 'none'}.\n\nCode AI's final check failed:\n\n{job.get('final_report', '')}"
+            "\n\nFind why and fix it. Don't remove, weaken, skip or hard-code any test or check to make it pass: fix "
+            "the cause. Run the failing checks again (run_check) to see them pass. Then finish with a short note of "
+            "what was wrong and what you fixed.)")
+    finish = _talk(job_id, job, m, [{"role": "system", "content": instructions}, {"role": "user", "content": text}],
+                   definitions, state, has_editor, time.time() + job["limit"] * 60)
+    if finish in ("stopped", "lost") or job["stop"].is_set():
+        return None
+    again = _final_check(job_id, job, question, again=True)
+    if again and again["passed"]:
+        _update(job_id, message="")   # (the fix turn's note: done with)
+    return again
 
 
 CLAIM = re.compile(r"\b(I(?:'ve| have)? (?:modified|changed|updated|edited|replaced|rewrote|added|created|wrote|fixed|"
@@ -877,9 +932,12 @@ def _split(job_id, job, instructions, definitions, state, has_editor, question) 
             continue
         _set_plan(job_id, step=n, state="working")
         _update(job_id, message="")
+        # where this story starts in the run's steps and thinking (the page shows each story's own)
+        _story_mark(job_id, n, steps_at=len(job["steps"]), thinking_at=len(job["thinking"]))
         _fresh_thinking(job, m, state)
         sized = _story_budget(state, story, work)   # (worked out now the research has written it)
         if sized:
+            _story_mark(job_id, n, budget=sized)   # (kept on the plan, in History's record)
             with _lock:
                 job["steps"].append({"tool": "budget", "arguments": {}, "ok": True,
                                      "summary": f"story {n}'s thinking: {sized}"})
@@ -955,52 +1013,29 @@ def _split(job_id, job, instructions, definitions, state, has_editor, question) 
     return "stop"
 
 
-TEST_NAME = re.compile(r"\b([a-z][A-Za-z0-9]*Test)\b")
 
 
 def _check_story(job_id, job, story) -> tuple[bool, str]:
-    """The checks after a story: the build, then only what the story's own "Done when" line names (a check such as
-    missions, or tests by name). The rest (every check, the task's own tests) waits for the final check: a story can
-    leave things half done for the next one, and the tests it doesn't name may not pass yet. (passed, what failed).
-    Each shows in the steps."""
+    """The check after a story: the build only. Tests wait for the final check, even ones the story's "Done when"
+    names (the user, 2026-11-29: a story's test can need later stories first; Qwen's story 2 named dataTest, which
+    couldn't pass until stories 3 to 5, and spent its fix turn on it). A failed final check gets a fix turn of its own
+    (_final_fix). (passed, what failed). It shows in the steps."""
     work = job.get("work_folder", "")
-    done_when = "\n".join(re.findall(r"^\W*Done when\W*(.+)$", story.get("detail", ""), re.I | re.M))
-    named = checks.named_in(work, done_when)
-    names = (["build"] if checks.find(work, "build") else []) + [n for n in named if n.lower() != "build"]
-    _update(job_id, status="looking", paused="the checks after the story", paused_at=time.time())
-    failed = []
+    if not checks.find(work, "build"):
+        return True, ""
+    _update(job_id, status="looking", paused="the build after the story", paused_at=time.time())
     try:
-        for name in names:
-            try:
-                out, summary = checks.run(work, name)
-            except checks.CheckError as err:
-                out, summary = str(err), f"{name}: failed"
-            ok = summary.endswith("passed")
-            with _lock:
-                job["steps"].append({"tool": "run_check", "arguments": {"name": name}, "ok": ok,
-                                     "summary": f"after the story: {summary}"})
-            if not ok:
-                failed.append(_check_report(out))
-                if name.lower() == "build":
-                    break   # (no build: the rest can't run)
-        tests = sorted(set(TEST_NAME.findall(done_when)))
-        by_name = [t for t in tests if t in names]   # (run above, the project's own way)
-        tests = [t for t in tests if t not in by_name]
-        if tests and not failed:
-            command = f"ctest --test-dir build -R '^({'|'.join(tests)})$' -j 4 --output-on-failure"
-            try:
-                out, summary = checks.run_command(work, command, checks.BUILD_TIMEOUT)
-            except checks.CheckError as err:
-                out, summary = str(err), "tests: failed"
-            ok = summary.endswith("worked") and "No tests were found" not in out
-            with _lock:
-                job["steps"].append({"tool": "run_command", "arguments": {"command": command}, "ok": ok,
-                                     "summary": f"after the story: {', '.join(tests)}: {'passed' if ok else 'failed'}"})
-            if not ok:
-                failed.append(_check_report(out))
+        try:
+            out, summary = checks.run(work, "build")
+        except checks.CheckError as err:
+            out, summary = str(err), "build: failed"
+        ok = summary.endswith("passed")
+        with _lock:
+            job["steps"].append({"tool": "run_check", "arguments": {"name": "build"}, "ok": ok,
+                                 "summary": f"after the story: {summary}"})
     finally:
         _update(job_id, paused="")
-    return not failed, "\n\n".join(failed)
+    return ok, "" if ok else _check_report(out)
 
 
 def _story_mark(job_id: str, n: int, **fields) -> None:
@@ -1062,7 +1097,7 @@ def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline) ->
         calls, said, first, latest = [], "", 0.0, 0.0
         # the last step has no tools, so it must answer with what it found
         budget = state["budget"]
-        loop.update(caught=False, buffer="", turn="", fence=False, suspect=None)
+        loop.update(caught=False, buffer="", turn="", fence=False)   # (a suspect waiting for its check stays)
         cut = lambda: loop["caught"] or (budget and state["thought"] >= budget) or time.time() > until[0]
         for kind, piece in models.stream(job["model"], messages, state["template"], job["stop"],
                                          None if last else definitions, cut):
@@ -1093,10 +1128,10 @@ def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline) ->
                 job["seconds"] = round(now - state["started"], 1)
                 spent = state["writing"] + now - first
                 job["per_second"] = round(state["count"] / spent, 1) if spent > 0 else 0
-            if loop.get("suspect"):
-                # a line over and over: a second opinion (it's waiting meanwhile, so the clock and its speed
-                # leave that time out)
-                took = _second_opinion(job_id, job, loop, lines)
+            if loop.get("suspect") and state["count"] >= loop.get("next_check", 0):
+                # a line over and over: a second opinion, at most one per loop_judge_gap tokens (sooner, the line
+                # waits: it isn't cut). It's waiting meanwhile, so the clock and its speed leave that time out.
+                took = _second_opinion(job_id, job, loop, lines, state)
                 first += took
                 until[0] += took
         state["writing"] += latest - first
@@ -1185,6 +1220,9 @@ def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline) ->
             elif name == "finder_search" and any(d is finder.DEFINITION for d in definitions):
                 skips["row"] = 0
                 result, summary, ok = finder.tool(job.get("work_folder", ""), arguments)
+            elif name == "read_notes" and any(d is notebook.DEFINITION for d in definitions):
+                skips["row"] = 0
+                result, summary, ok = notebook.tool(job["conversation"], arguments)
             else:
                 skips["row"] = 0
                 running = name in ("run_command", "run_check")
@@ -1195,7 +1233,7 @@ def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline) ->
                 result, summary, ok = tools.run(
                     name, arguments, job["changes"], job.get("can_run", False),
                     open_editor=(lambda path: _update(job_id, editor_path=path)) if has_editor else None,
-                    can_build=job.get("build_check", True),
+                    can_build=job.get("build_check", True), can_delete=job.get("can_delete", False),
                 )
                 if running:
                     took = time.time() - began
@@ -1238,8 +1276,8 @@ def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline) ->
     return finish
 
 
-LOOKING = {"list_files", "find_files", "read_file", "search", "finder_search"}
-CHANGING = {"write_file", "replace_in_file", "make_runnable"}
+LOOKING = {"list_files", "find_files", "read_file", "search", "finder_search", "read_notes"}
+CHANGING = {"write_file", "replace_in_file", "make_runnable", "delete_file", "move_file"}
 LOOP_LINE = 40     # a thought this long or longer counts (shorter ones, "Let's see.", repeat naturally)
 LOOP_TIMES = 3     # the same thought this many times: going round in circles
 LOOP_TIMES_CODE = 5   # a quoted line of code this many times (it comes back while it's worked on, so later)
@@ -1283,66 +1321,78 @@ def _watch_loop(loop: dict, lines: dict, piece: str) -> None:
                 loop["suspect"] = (norm, line.strip())
 
 
-def _loop_question(line: str, prompt: str, recent: str, steps: list[dict]) -> str:
-    """What the second opinion is asked. Its thinking runs over several turns, with tools used in between (that
-    list is there too): without it, a model that starts each turn by saying the task again looked like circles
-    to the judge (2026-11-29, past runs: 18 of 23 called loops, most of them runs that went fine)."""
-    done = "\n".join(f"- {s.get('tool')} {json.dumps(s.get('arguments') or {})[:150]}: "
-                     f"{str(s.get('summary', ''))[:150]}" for s in steps[-20:]) or "- (none yet)"
+def _step_line(s: dict) -> str:
+    return f"- {s.get('tool')} {json.dumps(s.get('arguments') or {})[:150]}: {str(s.get('summary', ''))[:150]}"
+
+
+def _loop_question(line: str, prompt: str, recent: str, steps: list[dict], began: int, checks: list[dict]) -> str:
+    """What the second opinion is asked: the repeated line, the task, its earlier verdicts in this run (each with its
+    reason) and what the model has done since the last one, and the end of its thinking. Its thinking runs over
+    several turns, with tools used in between: without that list, a model that starts each turn by saying the task
+    again looked like circles to the judge (2026-11-29, past runs: 18 of 23 called loops, most of them runs that went
+    fine). With its earlier verdicts it can tell "still finding things" from "said progress, and nothing new since"
+    (the user, 2026-11-29: instead of a fixed number of second opinions)."""
+    judged = [c for c in checks if c.get("verdict")]
+    since = steps[judged[-1]["steps_at"]:] if judged else steps[began:]   # (steps: the job's, all of them)
+    earlier = "\n".join(
+        f"{c['n']}. {c['minutes']} min in, {c['tokens']:,} tokens: the line \"{c['line'][:120]}\". You said "
+        f"{c['verdict'].upper()}: {c.get('reason') or '(no reason)'}" for c in judged[-8:])
+    done = "\n".join(_step_line(x) for x in since[-20:]) or "- (nothing)"
     return (
         "Another AI model is working on a coding task. While thinking, it has written this line again and "
         f"again:\n\n> {line[:400]}\n\nIts task (the start):\n\n{prompt[:1500]}\n\n"
-        f"What it has done with its tools so far (the latest last):\n\n{done}\n\n"
-        f"The end of its thinking so far:\n\n<thinking>\n{recent}\n</thinking>\n\n"
+        + (f"You have checked it before in this run (oldest first):\n\n{earlier}\n\n"
+           f"What it has done with its tools since your last check:\n\n{done}\n\n" if judged else
+           f"What it has done with its tools so far (the latest last):\n\n{done}\n\n")
+        + f"The end of its thinking so far:\n\n<thinking>\n{recent}\n</thinking>\n\n"
         "Its thinking runs over several turns: between them it uses its tools (the list above) and sees what "
         "they give. Saying the task again at the start of a turn, or quoting the same code while working on it, "
         "is normal.\n\nIs it going round in circles (the same reasoning again and again with nothing new: no "
         "new facts, no new files or lines looked at, no decision coming), or making progress (each pass adds "
-        "something: a new fact, a narrower cause, a new file looked at, a step towards a decision or a "
-        "change)?\n\nAnswer with one word: LOOP or PROGRESS.")
+        "something: a new fact, a narrower cause, a new file looked at, a step towards a decision or a change)?"
+        + (" Use your earlier checks: if you said it was making progress, has it found anything new since? Saying "
+           "the same thing as at your last check, with nothing new, is going round in circles." if judged else "")
+        + "\n\nAnswer on one line: LOOP or PROGRESS, then a colon and one short reason (what is new, or what it "
+        "keeps repeating). For example: PROGRESS: it found where the speed is reset.")
 
 
-LOOP_OPINIONS = 4   # second opinions in one conversation at most; after that the line count decides alone
-
-
-def _second_opinion(job_id: str, job: dict, loop: dict, lines: dict) -> float:
+def _second_opinion(job_id: str, job: dict, loop: dict, lines: dict, state: dict) -> float:
     """A line of its thinking kept coming up (see _watch_loop): is it going round in circles? The line count alone
     took a model working hard on one line of code for a loop (2026-11-29), so a second model (settings' loop_judge, a
-    quick one) reads its latest thinking and says LOOP or PROGRESS. Only when that model is loaded already or fits beside the
-    working one with headroom_gb free: else (or when it's off, the same model, used up, or gives no clear answer)
-    the line count decides, as before. LOOP: caught (cut() stops it). PROGRESS: the line is cleared and it goes on.
-    Returns the seconds it took."""
+    quick one) reads its latest thinking, with its own earlier verdicts in this run, and says LOOP or PROGRESS with a
+    reason. Only when that model is loaded already or fits beside the working one with headroom_gb free: else (or
+    when it's off, the same model, or gives no clear answer) the line count decides, as before. At most one second
+    opinion per loop_judge_gap tokens (the caller waits). Every check is kept in job["loop_checks"] (History shows
+    them). LOOP: caught (cut() stops it). PROGRESS: the line is cleared and it goes on. Returns the seconds it took."""
     began = time.time()
     norm, line = loop.pop("suspect")
     loop["suspect"] = None
-    judge = settings.get().get("loop_judge") or ""
+    s = settings.get()
+    judge = s.get("loop_judge") or ""
     jm = settings.model(judge) if judge else None
-    verdict, why = "loop", ""
+    verdict, why, reason, notes = "", "", "", ""
     if not judge:
         why = "no second opinion set"
     elif jm is None:
         why = f"there's no model '{judge}' for a second opinion"
     elif judge == job["model"]:
         why = "the second-opinion model is the one working"
-    elif loop.get("opinions", 0) >= LOOP_OPINIONS:
-        why = f"{LOOP_OPINIONS} second opinions already in this conversation"
     elif not models.beside(judge):
         why = f"no room to load {jm['name']} beside it"
     else:
-        loop["opinions"] = loop.get("opinions", 0) + 1
         _update(job_id, message=f"A thought kept coming up: asking {jm['name']} whether it's going round in "
                                 "circles...")
-        question = _loop_question(line, job["prompt"], loop.get("recent", ""),
-                                  job["steps"][loop.get("steps_began", 0):])
+        question = _loop_question(line, job["prompt"], loop.get("recent", ""), list(job["steps"]),
+                                  loop.get("steps_began", 0), job["loop_checks"])
         # (a short think first: with none it all but guessed, on past runs: the same kind of run called both ways)
-        level = settings.get().get("loop_judge_thinking") or "off"
+        level = s.get("loop_judge_thinking") or "off"
         most = settings.budget(jm, level) or 1000
         ends = time.time() + 120
 
         def ask(messages, thinking):
             out = {"text": "", "notes": "", "thought": 0}
             for kind, piece in models.stream(judge, messages, settings.template(jm, thinking), job["stop"], None,
-                                             lambda: time.time() > ends or len(out["text"]) > 300
+                                             lambda: time.time() > ends or len(out["text"]) > 600
                                              or out["thought"] > most):
                 if kind == "answer":
                     out["text"] += piece
@@ -1351,36 +1401,44 @@ def _second_opinion(job_id: str, job: dict, loop: dict, lines: dict) -> float:
                     out["thought"] += 1
                 elif kind == "finish":
                     break
-            return out, re.findall(r"\b(LOOP|PROGRESS)\b", out["text"].upper())
+            return out, re.search(r"\b(LOOP|PROGRESS)\b\s*[:\-\u2013\u2014]?\s*([^\n]*)", out["text"], re.I)
 
         try:
-            first, words = ask([{"role": "user", "content": question}], level)
-            if not words and first["thought"] > most and time.time() < ends:
-                # its thinking ran out before it answered (past runs: 8 in 23): its notes, and the word now
-                _, words = ask([{"role": "user", "content": question + "\n\n(Your thinking so far, as notes:)\n\n"
-                                 + first["notes"][-6000:] + "\n\n(Now answer with one word, LOOP or PROGRESS.)"}],
-                               "off")
-            if words:
-                verdict = words[0].lower()
+            first, found = ask([{"role": "user", "content": question}], level)
+            notes = first["notes"]
+            if not found and first["thought"] > most and time.time() < ends:
+                # its thinking ran out before it answered (past runs: 8 in 23): its notes, and the answer now
+                _, found = ask([{"role": "user", "content": question + "\n\n(Your thinking so far, as notes:)\n\n"
+                                 + first["notes"][-6000:] + "\n\n(Now answer on one line: LOOP or PROGRESS, a colon "
+                                 "and one short reason.)"}], "off")
+            if found:
+                verdict = found.group(1).lower()
+                reason = found.group(2).strip()[:300]
                 said = "it is going round in circles" if verdict == "loop" else "it is making progress"
                 why = f"{jm['name']} says {said}"
             else:
                 why = f"{jm['name']} gave no clear answer"
         except models.ModelError as err:
             why = f"{jm['name']} couldn't answer ({err})"
-    if verdict == "progress":
+        loop["next_check"] = state["count"] + int(s.get("loop_judge_gap") or 0)
+    making = verdict == "progress"
+    with _lock:
+        job["loop_checks"].append({
+            "n": len(job["loop_checks"]) + 1, "time": time.time(),
+            "minutes": round((time.time() - (job["began"] or began)) / 60, 1),
+            "tokens": state["count"], "steps_at": len(job["steps"]), "line": line[:300],
+            "by": judge if verdict else "line count", "verdict": verdict, "reason": reason,
+            "why": why, "judge_thinking": notes[-4000:], "seconds": round(time.time() - began, 1)})
+        job["steps"].append({"tool": "loop_check", "arguments": {"line": line[:200]}, "ok": making,
+                             "summary": f"{'making progress' if making else 'going round in circles'}: {why}"
+                                        + (f" ({reason})" if reason else "")})
+    if making:
         loop["cleared"].add(norm)
         lines.pop(norm, None)
-        message = f"A thought kept coming up, but {why}, so it carries on."
+        _update(job_id, message=f"A thought kept coming up, but {why}" + (f": {reason}" if reason else "")
+                                + ". It carries on.")
     else:
         loop["caught"] = True
-        message = ""
-    with _lock:
-        job["steps"].append({"tool": "loop_check", "arguments": {"line": line[:200]}, "ok": verdict == "progress",
-                             "summary": f"{'making progress' if verdict == 'progress' else 'going round in circles'}: "
-                                        f"{why}"})
-    if message:
-        _update(job_id, message=message)
     return time.time() - began
 
 
@@ -1425,6 +1483,7 @@ def _save_answer(job: dict, status: str, error: str = ""):
         **({"plan": job["plan"]} if job["plan"] else {}),
         **({"research_model": job["research_model"]} if job.get("research_model") else {}),
         **({"final_check": job["final_check"]} if job.get("final_check") else {}),
+        **({"loop_checks": job["loop_checks"]} if job.get("loop_checks") else {}),
     })
 
 
