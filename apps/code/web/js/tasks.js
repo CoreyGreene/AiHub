@@ -402,9 +402,10 @@ function formError(text) {
 // The task's text in parts (the user, 2026-11-30: always the same form, so a box for each). The parts are joined
 // into the one prompt the server gets ("Task: ...", "Size: ...", "Goal: ..."), and a prompt in that form is split
 // back into them; any other text is shown as it is, in the plain box.
-const PART_KEYS = [["task", "Task"], ["size", "Size"], ["goal", "Goal"], ["leave", "Leave alone"], ["notes", "Notes"],
-  ["validate", "Validate"], ["done", "Done when"]];
-const PART_LINE = /^\s*(Task|Size|Goal|Leave alone|Notes|Validate|Done when)\s*:\s?(.*)$/i;
+// (The user, 2026-11-30: no boxes for "Leave alone" and "Notes": they're part of the goal. Such lines in a task stay
+// where they are, in the Goal box.)
+const PART_KEYS = [["task", "Task"], ["size", "Size"], ["goal", "Goal"], ["validate", "Validate"], ["done", "Done when"]];
+const PART_LINE = /^\s*(Task|Size|Goal|Validate|Done when)\s*:\s?(.*)$/i;
 
 function splitPrompt(text) {
   const parts = {};
@@ -503,8 +504,6 @@ function joinParts() {
   add("Task", $("task-part-title").value);
   if ($("task-part-title").value.trim() || $("task-part-goal").value.trim()) add("Size", $("task-part-size").value);
   add("Goal", $("task-part-goal").value);
-  add("Leave alone", $("task-part-leave").value);
-  add("Notes", $("task-part-notes").value);
   add("Validate", doneLine());
   return lines.join("\n");
 }
@@ -523,8 +522,6 @@ function fillParts(text) {
   $("task-part-title").value = parts.task || "";
   $("task-part-size").value = ["small", "medium", "large"].find((x) => (parts.size || "").toLowerCase().startsWith(x)) || "small";
   $("task-part-goal").value = parts.goal || "";
-  $("task-part-leave").value = parts.leave || "";
-  $("task-part-notes").value = parts.notes || "";
   // (a "Done when:" line from before reads the same as a Validate: line that names checks)
   const how = parts.validate || "";
   const me = /\b(me|myself|mine|hand|manual|manually|i'?ll|i will)\b/i.test(how);
