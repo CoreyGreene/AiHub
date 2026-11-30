@@ -348,6 +348,7 @@ function setFolder(path) {
   $("task-folder-clear").hidden = !folder;
   $("task-can-run").disabled = !folder;
   showWorktree();
+  loadChecks();   // (its tests, for the Validate picker)
 }
 
 let worktreeOk = false;
@@ -398,6 +399,158 @@ function formError(text) {
   $("task-form-error").hidden = !text;
 }
 
+// The task's text in parts (the user, 2026-11-30: always the same form, so a box for each). The parts are joined
+// into the one prompt the server gets ("Task: ...", "Size: ...", "Goal: ..."), and a prompt in that form is split
+// back into them; any other text is shown as it is, in the plain box.
+const PART_KEYS = [["task", "Task"], ["size", "Size"], ["goal", "Goal"], ["leave", "Leave alone"], ["notes", "Notes"],
+  ["validate", "Validate"], ["done", "Done when"]];
+const PART_LINE = /^\s*(Task|Size|Goal|Leave alone|Notes|Validate|Done when)\s*:\s?(.*)$/i;
+
+function splitPrompt(text) {
+  const parts = {};
+  let key = "";
+  for (const line of (text || "").split("\n")) {
+    const found = line.match(PART_LINE);
+    if (found) {
+      key = PART_KEYS.find(([, label]) => label.toLowerCase() === found[1].toLowerCase())[0];
+      if (parts[key] !== undefined) return null;   // (the same part twice: not this form)
+      parts[key] = found[2];
+    } else if (key) parts[key] += "\n" + line;
+    else if (line.trim()) return null;             // (text before any part: not this form)
+  }
+  for (const k of Object.keys(parts)) parts[k] = parts[k].trim();
+  return parts.task !== undefined || parts.goal !== undefined || !(text || "").trim() ? parts : null;
+}
+
+// Validate: how the task is checked. The work folder's checks (GET api/checks: its named ones, and the tests its
+// "any test" check can run) are picked by tapping, so no test's name has to be remembered; they're written into the
+// task as a "Validate:" line Code AI reads. A folder with no checks set: a line to type instead.
+let checkList = { named: [], tests: [] };
+let picked = new Set();
+let wanted = "";   // a task's own Validate text, kept until its folder's checks are here to match it against
+
+async function loadChecks() {
+  let data = { checks: [], tests: [] };
+  if (folder) data = await api(`api/checks?folder=${encodeURIComponent(folder)}`).catch(() => data);
+  checkList = { named: data.checks.filter((c) => !c.any && c.name !== "build"), tests: data.tests || [],
+    build: data.checks.some((c) => c.name === "build") };
+  pickFrom(wanted);
+  showChecks();
+  $("task-prompt").value = $("task-parts").hidden ? $("task-prompt").value : joinParts();
+}
+
+function pickFrom(text) {   // the checks a Validate line names
+  const words = new Set((text || "").match(/[A-Za-z0-9_.-]+/g) || []);
+  picked = new Set([...checkList.tests, ...checkList.named.map((c) => c.name)].filter((n) => words.has(n)));
+}
+
+function doneLine() {
+  const how = $("task-part-how").value;
+  if (how === "me") return "me";
+  const any = checkList.named.length || checkList.tests.length;
+  if (!any) return how === "build" ? "it builds" : $("task-part-done").value.trim();
+  const tests = checkList.tests.filter((n) => picked.has(n));
+  const named = checkList.named.map((c) => c.name).filter((n) => picked.has(n));
+  const bits = ["it builds"];
+  if (how === "tests") {
+    if (tests.length) bits.push(`${tests.join(" and ")} pass${tests.length === 1 ? "es" : ""}`);
+    for (const n of named) bits.push(`the ${n} check passes`);
+  }
+  return bits.join(", and ");
+}
+
+function pickButton(name, on, about) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = `check-pick ${on ? "is-on" : ""}`;
+  b.textContent = on ? `${name} ✕` : name;
+  if (about) b.title = about;
+  b.addEventListener("click", () => {
+    if (picked.has(name)) picked.delete(name); else picked.add(name);
+    showChecks();
+    $("task-prompt").value = joinParts();
+  });
+  return b;
+}
+
+function showChecks() {
+  const how = $("task-part-how").value;
+  const any = checkList.named.length || checkList.tests.length;
+  $("task-part-checks").hidden = how !== "tests" && !(how === "build" && !any);
+  $("task-part-done").hidden = !!any || how !== "tests";
+  $("task-part-find").hidden = !checkList.tests.length || how !== "tests";
+  const pickedBox = $("task-part-picked"), found = $("task-part-found");
+  pickedBox.innerHTML = "";
+  found.innerHTML = "";
+  if (how === "tests" && any) {
+    for (const c of checkList.named) pickedBox.append(pickButton(c.name, picked.has(c.name), c.about));
+    for (const n of checkList.tests.filter((x) => picked.has(x))) pickedBox.append(pickButton(n, true));
+    const find = $("task-part-find").value.trim().toLowerCase();
+    if (find) {
+      const hits = checkList.tests.filter((n) => !picked.has(n) && n.toLowerCase().includes(find));
+      for (const n of hits.slice(0, 12)) found.append(pickButton(n, false));
+      if (!hits.length) found.textContent = "No test with that in its name.";
+    }
+  }
+  const line = doneLine();
+  $("task-part-line").textContent = how === "me" ? "" : line ? `It will check: ${line}.`
+    : folder ? "Nothing picked yet: it will only build." : "Pick a work folder below to choose its tests.";
+}
+
+function joinParts() {
+  const lines = [];
+  const add = (label, value) => { if (value.trim()) lines.push(`${label}: ${value.trim()}`); };
+  add("Task", $("task-part-title").value);
+  if ($("task-part-title").value.trim() || $("task-part-goal").value.trim()) add("Size", $("task-part-size").value);
+  add("Goal", $("task-part-goal").value);
+  add("Leave alone", $("task-part-leave").value);
+  add("Notes", $("task-part-notes").value);
+  add("Validate", doneLine());
+  return lines.join("\n");
+}
+
+function showParts(on) {
+  $("task-parts").hidden = !on;
+  $("task-plain").hidden = on;
+  $("task-parts-switch").textContent = on ? "Write it as plain text" : "Fill it in as parts";
+  showChecks();
+}
+
+// Fill the boxes from a prompt. False when it isn't in the form (it stays in the plain box).
+function fillParts(text) {
+  const parts = splitPrompt(text);
+  if (!parts) return false;
+  $("task-part-title").value = parts.task || "";
+  $("task-part-size").value = ["small", "medium", "large"].find((x) => (parts.size || "").toLowerCase().startsWith(x)) || "small";
+  $("task-part-goal").value = parts.goal || "";
+  $("task-part-leave").value = parts.leave || "";
+  $("task-part-notes").value = parts.notes || "";
+  // (a "Done when:" line from before reads the same as a Validate: line that names checks)
+  const how = parts.validate || "";
+  const me = /\b(me|myself|mine|hand|manual|manually|i'?ll|i will)\b/i.test(how);
+  wanted = me ? "" : [how, parts.done || ""].filter(Boolean).join(", ");
+  $("task-part-done").value = wanted;
+  pickFrom(wanted);
+  $("task-part-how").value = me ? "me" : /\b(pass|passes|check|test)\b/i.test(wanted) || !wanted ? "tests" : "build";
+  $("task-part-find").value = "";
+  return true;
+}
+
+$("task-parts").addEventListener("input", () => {
+  showChecks();
+  $("task-prompt").value = joinParts();
+  $("task-prompt").dispatchEvent(new Event("input"));   // (the worktree's name is made from it)
+});
+$("task-parts-switch").addEventListener("click", () => {
+  const toParts = $("task-parts").hidden;
+  if (toParts && !fillParts($("task-prompt").value)) {
+    formError("This text isn't in parts (Task:, Size:, Goal:...), so it stays as plain text.");
+    return;
+  }
+  formError("");
+  showParts(toParts);
+});
+
 async function openDialog(task) {
   if (!models.length) await loadModels();
   editing = task;
@@ -419,6 +572,7 @@ async function openDialog(task) {
   $("task-story-minutes").value = t.story_minutes || storyDefault;
   $("task-plan-minutes").value = t.plan_minutes || 8;
   $("task-prompt").value = t.prompt || "";
+  showParts(fillParts(t.prompt || ""));
   $("task-worktree").checked = !!t.worktree;
   // a new task's name: the last one entered, so a batch shares one worktree unless you change or clear it
   $("task-worktree-name").value = task ? t.worktree_name || "" : localStorage.getItem("codeai-task-last-name") || "";
@@ -434,7 +588,7 @@ async function openDialog(task) {
   $("task-can-run").checked = t.can_run !== false;
   setFolder(t.folder || "");
   $("task-dialog").showModal();
-  if (!task) $("task-prompt").focus();
+  if (!task) $("task-part-title").focus();
 }
 
 function closeDialog() {

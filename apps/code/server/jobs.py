@@ -240,6 +240,20 @@ Do just this step, then finish with a short note for whoever does the next step:
 anything they need to know."""
 
 
+# "Validate: me" in a task (the user, 2026-11-30: some changes only they can judge, in the game): a line that starts
+# Validate: and says me, myself, by hand or manual. Code AI then runs no tests (the model can't either), only the
+# build, and the task ends on hold as ready for them to check. With "no build" on that line, not the build either.
+VALIDATE = re.compile(r"^\W*validate\W*:(.*\b(me|myself|mine|hand|manual|manually|i'?ll|i will)\b.*)$", re.I | re.M)
+
+
+def by_hand(prompt: str) -> str:
+    """How the task says the user checks it themselves: "" (they don't), "build" (Code AI still builds) or "nothing"."""
+    said = VALIDATE.search(prompt or "")
+    if not said:
+        return ""
+    return "nothing" if re.search(r"\bno build", said.group(1), re.I) else "build"
+
+
 def _answer(job_id: str, job: dict):
     if job.get("research_model"):   # (Split research and work: the research model first)
         _update(job_id, model=job["research_model"])
@@ -266,6 +280,14 @@ def _answer(job_id: str, job: dict):
         definitions = definitions + [tools.CHECK_DEFINITION]
     if job.get("can_run"):
         definitions = definitions + [tools.COMMAND_DEFINITION]
+    job["by_hand"] = by_hand(job["prompt"]) if job["messages"] is None else ""
+    if job["by_hand"]:
+        instructions += (
+            "\nThe user will check this task's result themselves, so don't run the project's tests for it (run_check "
+            "runs none for this task) and don't change a test to fit your change. "
+            + ("You may build, to see that it compiles. " if job["by_hand"] == "build" else "Don't build either. ")
+            + "Finish by telling them exactly how to check it: where to look, what to do there, and what they should "
+              "see if it's right.")
     if job["can_edit"] and job["messages"] is None:   # (a way out that isn't forcing it: the task goes on hold)
         definitions = definitions + [tools.NEEDS_DEFINITION]
         instructions += (
@@ -385,6 +407,10 @@ def _answer(job_id: str, job: dict):
     elif checked and not checked["passed"] and fixed:
         hold = (f"The final check still fails after {fixed} fix turn{'' if fixed == 1 else 's'}: " + ", ".join(
             r["name"] for r in checked["results"] if not r["passed"]) + ". It's left for you.")
+    if not hold and job.get("by_hand") and _touched(job) and not job["stop"].is_set() and finish != "unable":
+        hold = "Ready for you to check" + (
+            ": it builds, and no tests were run, as the task asked." if checked and checked["passed"] else
+            ": no tests were run, as the task asked (and nothing was built).")
     if hold:
         with _lock:
             job["hold"] = hold
@@ -402,8 +428,12 @@ def _final_check(job_id: str, job: dict, question: str, again: bool = False) -> 
     work = job.get("work_folder", "")
     if not (job.get("build_check", True) and _touched(job) and work and checks.for_folder(work)):
         return None
-    done_when = "\n".join(re.findall(r"^\W*Done when\W*(.+)$", question or "", re.I | re.M))
-    names = (["build"] if checks.find(work, "build") else []) + checks.named_in(work, done_when)
+    if job.get("by_hand") == "nothing":
+        return None
+    # (the lines that say how it's checked: "Done when: ...", or "Validate: ..." as the Task queue's form writes it)
+    done_when = "\n".join(re.findall(r"^\W*(?:Done when|Validate)\W*(.+)$", question or "", re.I | re.M))
+    names = (["build"] if checks.find(work, "build") else []) + (
+        [] if job.get("by_hand") else checks.named_in(work, done_when))   # (Validate: me: the build only)
     names = list(dict.fromkeys(names))
     if not names:
         return None
@@ -552,7 +582,7 @@ def _final_fix(job_id, job, instructions, definitions, state, has_editor, questi
             f"{', '.join(changed) or 'none'}.\n\nCode AI's final check failed:\n\n{job.get('final_report', '')}"
             "\n\nFind why and fix it, in the code the tests test. The test files can't be changed now: they're "
             "locked for this turn, for your tools and your commands alike. Run the failing checks again (run_check) to "
-            "see them pass, then every test the request's Done when names (a failed build means none has run yet). "
+            "see them pass, then every test the request's Validate or Done when line names (a failed build means none has run yet). "
             "Then finish with a short note of what was wrong and what you fixed. If the cause isn't yours to fix, or "
             "you're sure a test itself is wrong, or the only way through is to change what a test checks, call "
             "needs_you and say so: the user decides.)")
@@ -1735,6 +1765,12 @@ def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline, ca
                     "You already made this exact call in this conversation, and nothing has changed since (look back "
                     "at its result). Don't repeat it: use what you found, ask for just the part you need, or if what "
                     "you're looking for isn't there, say so and move on."), "the same as before: skipped", True
+            elif job.get("by_hand") and name == "run_check" and (
+                    job["by_hand"] == "nothing" or str(_short(arguments).get("name") or "").strip().lower() != "build"):
+                result, summary, ok = ("Not run: the user is checking this task themselves, so no tests are run for it"
+                                       + (" (run_check build still works)." if job["by_hand"] == "build" else
+                                          ", and nothing is built.")
+                                       + " Finish your change, and tell them how to check it."), "not run: the user checks this one", True
             elif name == "needs_you" and any(d is tools.NEEDS_DEFINITION for d in definitions):
                 what = str(_short(arguments).get("what") or "")
                 try:

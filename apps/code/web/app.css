@@ -825,3 +825,10 @@ button.task-main { cursor: pointer; }
 #thread-side .story-nav-item:hover { border-color: var(--line); }
 #thread-side .story-nav-item.is-picked { border-color: var(--accent); }
 .story-layout.is-on.nav-out { grid-template-columns: minmax(0, 1fr); }
+
+/* The Add a task dialog's Validate part: the checks picked, and the ones found */
+.check-picks { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.check-picks:empty { display: none; }
+.check-pick { min-height: 44px; padding: 0 14px; border-radius: 22px; border: 1px solid var(--line, #3a3f4b); background: transparent;
+  color: inherit; font: inherit; font-size: 0.95rem; cursor: pointer; }
+.check-pick.is-on { background: var(--accent); border-color: transparent; color: #fff; }

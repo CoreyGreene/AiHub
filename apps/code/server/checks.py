@@ -140,6 +140,28 @@ def find(work: str, name: str) -> dict | None:
     return None
 
 
+def names(work: str) -> list[str]:
+    """The names a folder's pattern checks can run (its tests): from each one's "exists" (e.g. "tests/{name}.cpp"), the
+    files there whose name fits its pattern. For the page's picker, so nobody has to remember what a test is called."""
+    out = []
+    for c in for_folder(work):
+        if not (c.get("pattern") and c.get("exists") and "{name}" in c["exists"]):
+            continue
+        before, after = c["exists"].split("{name}", 1)
+        folder = (Path(work).expanduser() / before).parent if not before.endswith("/") else Path(work).expanduser() / before
+        start = "" if before.endswith("/") else Path(before).name
+        try:
+            files = sorted(f.name for f in folder.iterdir() if f.is_file())
+        except OSError:
+            continue
+        for f in files:
+            if f.startswith(start) and f.endswith(after) and len(f) > len(start) + len(after):
+                name = f[len(start):len(f) - len(after)] if after else f[len(start):]
+                if re.fullmatch(c["pattern"], name) and name not in out:
+                    out.append(name)
+    return out
+
+
 def gone(work: str, name: str) -> str:
     """A check found by its pattern whose "exists" file (e.g. "tests/{name}.cpp") isn't in the work folder: that
     file's path, else "". (2026-11-29: a story deleted hoverboardTest, its Done when said no hoverboardTest is left,

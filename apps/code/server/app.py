@@ -302,8 +302,9 @@ async def bulk_output(run_id: str, req: OutputRequest) -> dict:
 @app.get("/api/checks")
 async def list_checks(folder: str = "") -> dict:
     """The checks set for a work folder (settings.local.json "checks"), for the Ask page to show."""
-    return {"checks": [{"name": c["name"], "about": c.get("about", ""), "command": c["command"]}
-                       for c in checks.for_folder(folder)]}
+    return {"checks": [{"name": c["name"], "about": c.get("about", ""), "command": c["command"],
+                        "any": bool(c.get("pattern"))} for c in checks.for_folder(folder)],
+            "tests": checks.names(folder) if folder else []}   # (the names its "any test" check can run: the picker)
 
 
 @app.get("/api/browse")

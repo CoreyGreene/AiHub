@@ -497,10 +497,52 @@
         <span class="label">Planning time</span>
         <span class="limit-row"><input id="task-plan-minutes" class="text-input limit-input" type="number" min="1" max="240" step="1" value="8" inputmode="numeric"> minutes</span>
       </label>
-      <label class="field">
+      <div id="task-parts">
+        <label class="field">
+          <span class="label">Task</span>
+          <input id="task-part-title" class="text-input" type="text" placeholder="A short title, e.g. Make the buggy turn sharper" autocomplete="off">
+        </label>
+        <label class="field">
+          <span class="label">Size</span>
+          <select id="task-part-size" class="text-input">
+            <option value="small">Small: one or two files, a few lines</option>
+            <option value="medium">Medium: a few files, or a new piece of logic</option>
+            <option value="large">Large: many files, or a design to work out</option>
+          </select>
+        </label>
+        <label class="field">
+          <span class="label">Goal</span>
+          <textarea id="task-part-goal" rows="4" placeholder="What should be different, in plain words. Say what's wrong, not how to fix it."></textarea>
+        </label>
+        <label class="field">
+          <span class="label">Leave alone <span class="muted small">(if anything)</span></span>
+          <textarea id="task-part-leave" rows="2" placeholder="Files or things it mustn't change"></textarea>
+        </label>
+        <label class="field">
+          <span class="label">Notes <span class="muted small">(if any)</span></span>
+          <textarea id="task-part-notes" rows="2" placeholder="Anything else it should know: how something works, a rule to keep"></textarea>
+        </label>
+        <div class="field">
+          <span class="label">Validate</span>
+          <select id="task-part-how" class="text-input">
+            <option value="tests">It builds, and the checks I pick pass</option>
+            <option value="build">It only has to build</option>
+            <option value="me">I'll check it myself (no tests run; it waits as Needs you)</option>
+          </select>
+          <div id="task-part-checks">
+            <div id="task-part-picked" class="check-picks"></div>
+            <input id="task-part-find" class="text-input" type="search" placeholder="Find a test, e.g. drive" autocomplete="off" hidden>
+            <div id="task-part-found" class="check-picks"></div>
+            <input id="task-part-done" class="text-input" type="text" placeholder="e.g. the game builds, and driveTest passes" autocomplete="off" hidden>
+            <span id="task-part-line" class="muted small"></span>
+          </div>
+        </div>
+      </div>
+      <label class="field" id="task-plain" hidden>
         <span class="label">Task</span>
-        <textarea id="task-prompt" rows="6" placeholder="What should it do? Say which files, and how to test it."></textarea>
+        <textarea id="task-prompt" rows="8" placeholder="What should it do? Say which files, and how to test it."></textarea>
       </label>
+      <p class="field"><button id="task-parts-switch" type="button" class="button small-button">Write it as plain text</button></p>
       <div class="field">
         <span class="label">Work folder</span>
         <div class="picked-row">
