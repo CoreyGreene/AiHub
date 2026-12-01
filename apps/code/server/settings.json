@@ -46,7 +46,7 @@
   "story_time": {"files": 5, "most": 3},
   "_story_thinking": "With research (split tasks): each story's thinking budget, worked out once the research has written it: per_line tokens for each line in the files its Files: line names (files that exist), at most `most`. The task's Thinking level is the least it gets; a level with no budget stays unlimited. Tasks without research use their Thinking level as it is.",
   "story_thinking": {"per_line": 15, "most": 48000},
-  "_after_budget": "When a split task uses up its thinking budget. write: the research's tools stop answering, and it gets this many more thinking tokens to write the stories. turn: a story gets this many each turn from there on. (Other questions: thinking is turned off.)",
+  "_after_budget": "When a split task uses up its thinking budget. write: the research's tools stop answering, and it gets this many more thinking tokens to write the stories. turn: a story, a fix turn, and any task or question that may change files gets this many each turn from there on. (A question that only asks: thinking is turned off, and it answers from its notes.)",
   "after_budget": {"write": 4000, "turn": 1000},
 
   "_fix_turns": "When Code AI's final check (the build, then the tests the task's Done when names) fails after the work is done: the most turns the model gets to fix it, each followed by the whole check again. It stops sooner when a turn changes no file. A fix turn can't delete or move files, and can't change a test file (by a tool or a command): the code is fixed, or the model calls needs_you. Still failing after them: the task is put on hold for you, not failed.",

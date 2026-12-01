@@ -331,6 +331,12 @@ def _answer(job_id: str, job: dict):
     elif job.get("plan_first"):   # (Plan first: the plan, then its steps, from the start)
         finish = _rescue(job_id, job, m, instructions, definitions, state, has_editor, question, first=True)
     else:
+        _fresh_thinking(job, m, state)
+        if job["can_edit"]:
+            # work that changes files: past its thinking budget it thinks a little each turn, as a story does, not
+            # not at all (2026-11-30: a plain task had its thinking switched off at 4,000 tokens, which also makes
+            # Qwen's server read the whole conversation again). A question that only asks still answers from its notes.
+            state.update(then="refill")
         finish = _talk(job_id, job, m, messages, definitions, state, has_editor, time.time() + job["limit"] * 60)
         if finish == "time":
             finish = _rescue(job_id, job, m, instructions, definitions, state, has_editor, question)
@@ -408,7 +414,8 @@ def _answer(job_id: str, job: dict):
         hold = (f"The final check still fails after {fixed} fix turn{'' if fixed == 1 else 's'}: " + ", ".join(
             r["name"] for r in checked["results"] if not r["passed"]) + ". It's left for you.")
     if not hold and job.get("by_hand") and _touched(job) and not job["stop"].is_set() and finish != "unable":
-        hold = "Ready for you to check" + (
+        hold = ("It was cut off before it said it was finished (see its steps), so look closely. " if finish in (
+                    "cut", "length") else "") + "Ready for you to check" + (
             ": it builds, and no tests were run, as the task asked." if checked and checked["passed"] else
             ": no tests were run, as the task asked (and nothing was built).")
     if hold:
@@ -802,6 +809,8 @@ def _rescue(job_id, job, m, instructions, definitions, state, has_editor, questi
         _set_plan(job_id, step=n, state="working")
         _update(job_id, message="")
         _fresh_thinking(job, m, state)
+        if job["can_edit"]:
+            state.update(then="refill")   # (a plan's step is work too)
         before = len(job["answer"])
         text = STEP_PROMPT.format(question=question, plan=plan_lines, done="\n".join(done) or "(nothing yet: this is "
                                   "the first step)", n=n, count=len(plan), step=step)
