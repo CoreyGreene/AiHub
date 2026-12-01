@@ -40,6 +40,7 @@ class Listener:
         self._floor = 200.0  # the room's own loudness (int16 RMS), followed while waiting
         self._wake_checks = 0
         self._wake_result = ""
+        self._yours = 0.0  # how loud you were when you woke her (0: not known)
         self.voice = 0.0  # how loud her voice is right now (what's playing), for Octavia on the desktop
         self._echo = 0.1  # how loud her voice is in the mic, per bit of loudness played (learned as she talks)
 
@@ -149,6 +150,7 @@ class Listener:
                                 "Privacy & Security → Microphone for the app Ai-Hub runs in (for example "
                                 "Terminal), then turn Always listening off and on.")
             self._floor = 0.98 * self._floor + 0.02 * min(rms, self._floor * 3 + 50)
+            self._yours = 0.0
             woke = waker.feed(frame, rms)
             if woke is not None:
                 waker.reset()
@@ -178,6 +180,8 @@ class Listener:
           - talking over her (clearly louder than her own voice in the mic): she stops; what you say is next
             ("mm-hmm", or her own voice coming back, and she carries on where she was)
           - a pause after words that sound unfinished ("...and", "um") waits longer before she answers
+          - a click, a breath, or a voice much quieter than yours isn't you, whatever Whisper makes of it: it
+            changes nothing
         first: what was said in the same breath as the wake phrase, or ""."""
         import sounddevice as sd
 
@@ -227,7 +231,8 @@ class Listener:
             # --- your voice
             if frame is not None:
                 rms = float(np.sqrt(np.mean(frame.astype(np.float32) ** 2)))
-                gate = self._speech_gate(s, "end")
+                # people talking across the room are much quieter than you were when you woke her
+                gate = max(self._speech_gate(s, "end"), self._yours * s["others_level"])
                 start_after = 0.0
                 level = answer.level_now() if answer else 0.0
                 if level:  # she's talking (or just was): only a voice clearly louder than hers in the mic is you
@@ -252,11 +257,14 @@ class Listener:
                             checked = ears.transcribe(_wav(speech.audio()), "audio/wav") or " "
                         except ears.NotHeard as err:
                             self.message, checked = str(err), " "
-                    if longest or not turns.unfinished(checked) or pause >= s["unfinished_pause_seconds"]:
+                        # a few words and no voice in the sound: Whisper made them up
+                        noise = len(_words(checked)) <= 3 and not turns.has_voice(
+                            speech.audio(), speech.loud, RATE, FRAME)
+                    if longest or noise or not turns.unfinished(checked) or pause >= s["unfinished_pause_seconds"]:
                         text, checked = checked.strip(), ""
                         audio = speech.audio()
                         speech.reset()
-                        outcome = self._heard(text, audio, answer, end_phrases, s)
+                        outcome = self._heard(text, audio, answer, end_phrases, s, noise)
                         if outcome == "end":
                             if answer:
                                 stop_playing()
@@ -275,6 +283,7 @@ class Listener:
                             answer = None
                         if outcome == "wake":
                             _chime(up=True)
+                            self._drain()
                             asked, ask_at = "", None
                             give_up = time.time() + s["first_words_seconds"]
                             self.state = "listening"
@@ -297,9 +306,9 @@ class Listener:
         _chime(up=False)
         self._drain()
 
-    def _heard(self, text: str, audio, answer, end_phrases, s) -> str:
+    def _heard(self, text: str, audio, answer, end_phrases, s, noise: bool) -> str:
         """What a stretch of your speech was: "end" (the end phrase), "wake" (the wake phrase alone: she stops and
-        listens), "ignore" (nothing to answer: noises while she talks, or her own voice), or "words"."""
+        listens), "ignore" (nothing to answer: no voice in it, noises while she talks, or her own voice), or "words"."""
         said = tuple(_words(text))
         if said in end_phrases or (len(said) <= 3 and phrase_examples.matches("end", s["end_phrase"], audio)):
             self._note("you", text or s["end_phrase"])
@@ -308,7 +317,7 @@ class Listener:
             rest = match(text, s["wake_phrase"])
             if rest is not None:
                 return "wake" if not rest.strip(" .,!?") else "words"
-        if not text.strip(" .,!?"):
+        if noise or not text.strip(" .,!?"):
             return "ignore"
         if answer and turns.echo(text, answer.speaking_text()):
             self._echo = min(1.0, self._echo * 2)  # her voice is louder in this mic than thought
@@ -338,6 +347,7 @@ class _Speech:
 
     def reset(self) -> None:
         self.frames: list | None = None  # None: you aren't talking
+        self.loud: list[bool] = []  # which of the frames were loud
         self.quiet = 0.0  # how long it's been quiet since you last spoke
         self.recent.clear()
 
@@ -351,10 +361,11 @@ class _Speech:
             self.lead.append(frame)
             self.recent.append(loud)
             if loud and sum(self.recent) * step >= start_after:
-                self.frames, self.quiet = list(self.lead), 0.0
+                self.frames, self.loud, self.quiet = list(self.lead), list(self.recent), 0.0
                 self.lead.clear()
             return
         self.frames.append(frame)
+        self.loud.append(loud)
         self.quiet = 0.0 if loud else self.quiet + step
 
     def seconds(self) -> float:
@@ -549,6 +560,7 @@ class PhraseWaker:
             text = ears.transcribe(_wav(audio), "audio/wav")
         except ears.NotHeard:
             text = ""
+        self.listener._yours = _loudness(audio)
         rest = match(text, s["wake_phrase"])
         if rest is not None:
             self.listener._wake_result = "whisper"
@@ -584,6 +596,12 @@ def match(text: str, phrase: str) -> str | None:
                 after = " ".join(rest[i + n:]) if len(rest) == len(words) else " ".join(words[i + n:])
                 return after.strip(" ,.!?")
     return None
+
+
+def _loudness(audio) -> float:
+    """How loud the loudest moments of a stretch of speech are, leaving out the odd pop (RMS, like the gate's)."""
+    frames = audio[:len(audio) // FRAME * FRAME].reshape(-1, FRAME).astype(np.float32)
+    return float(np.percentile(np.sqrt(np.mean(frames ** 2, axis=1)), 90))
 
 
 def _wav(samples: np.ndarray) -> bytes:

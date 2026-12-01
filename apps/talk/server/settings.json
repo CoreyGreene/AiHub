@@ -108,5 +108,7 @@
   "_carry_on_seconds": "After the wake phrase and a request in one breath, how long it listens for more (a pause mid-sentence) before it acts.",
   "carry_on_seconds": 1.5,
   "_speech_level": "How loud counts as speaking (16-bit loudness); it also adjusts to the room.",
-  "speech_level": 450
+  "speech_level": 450,
+  "_others_level": "In a conversation, voices quieter than this share of yours (how loud you were saying the wake phrase) aren't you: children or a TV across the room. Higher: ignores more of them, but you have to speak up. 0 = off.",
+  "others_level": 0.2
 }

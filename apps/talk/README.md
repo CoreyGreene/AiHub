@@ -39,6 +39,9 @@ Her settings page picks hers.
   hadn't said anything yet it's all asked together. Talking over her: she stops ("mm-hmm", or her own voice in the
   mic, and she carries on). A pause after words that sound unfinished ("...and", "um") waits longer.
   `server/turns.py` checks the words; `barge_seconds` and `unfinished_pause_seconds` in settings.json tune it.
+- **Background noise:** Whisper writes something even for a click, a breath or silence ("you", "Thank you."), so a
+  few words with no voice in the sound are ignored, and so is anyone much quieter than you were saying the wake
+  phrase (`others_level`; raise it if people nearby still get through). `checks/noise_check.py` tries both.
 - `POST /api/speak`: something said out loud with her mouth moving (her connector, when Claude has her say it).
 - `web/`: the page (plain HTML, CSS and JS).
 - Models (in AiHub's `SoundModels`): Whisper, the voices, and `openWakeWord/` (the wake word and its two helpers).
