@@ -18,6 +18,8 @@ from pathlib import Path
 
 from . import settings
 
+STOP_SECONDS = 15  # how long a tool gets to end by itself
+
 _lock = threading.Lock()
 _procs: dict[str, subprocess.Popen] = {}
 _state: dict[str, str] = {}  # starting / failed (running and stopped are looked up)
@@ -128,18 +130,29 @@ def stop(app: dict) -> None:
         _end(proc)
     else:
         # Started some other way (or by an earlier hub): end whatever answers on its port.
-        for pid in _tree(_listener(app["port"])):
-            _signal(pid, signal.SIGTERM)
+        _end_programs(_tree(_listener(app["port"])))
 
 
 def _end(proc: subprocess.Popen) -> None:
-    try:
-        os.killpg(proc.pid, signal.SIGTERM)
-        proc.wait(timeout=15)
-    except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
+    """End a tool the hub started: everything in its process group."""
+    _end_programs([pid for pid in _programs() if _group(pid) == proc.pid], proc)
+
+
+def _end_programs(pids: list[int], proc: subprocess.Popen | None = None) -> None:
+    """Ask them to end, and wait until they all have (start.py ends at once, the tool itself takes a moment). Any
+    still there after a while (a live feed held open, say) are ended for them, so none is left behind."""
+    for pid in pids:
+        _signal(pid, signal.SIGTERM)
+    deadline = time.time() + STOP_SECONDS
+    while True:
+        if proc:
+            proc.poll()  # (once it's ended, let it go: until then it still counts as there)
+        pids = [pid for pid in pids if _alive(pid)]
+        if not pids or time.time() > deadline:
+            break
+        time.sleep(0.1)
+    for pid in pids:
+        _signal(pid, signal.SIGKILL)
 
 
 def stop_all() -> None:
@@ -149,6 +162,21 @@ def stop_all() -> None:
             proc = _procs.get(app["id"])
         if (proc and proc.poll() is None) or answering(app["port"]):
             stop(app)
+
+
+def _group(pid: int) -> int:
+    try:
+        return os.getpgid(pid)
+    except OSError:
+        return 0
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
 
 
 def _signal(pid: int, sig: int) -> None:

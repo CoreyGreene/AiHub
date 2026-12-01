@@ -18,7 +18,8 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8500)
     args = parser.parse_args()
     print(f"\nTalk is running on http://{args.host}:{args.port}\n  Stop with Ctrl+C\n", flush=True)
-    uvicorn.run("server.app:app", host=args.host, port=args.port, log_level="warning")
+    # Stopping waits a moment at most for open connections (Octavia's live feed never ends by itself)
+    uvicorn.run("server.app:app", host=args.host, port=args.port, log_level="warning", timeout_graceful_shutdown=2)
 
 
 if __name__ == "__main__":
