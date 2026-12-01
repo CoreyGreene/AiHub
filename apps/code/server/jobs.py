@@ -337,7 +337,33 @@ def _answer(job_id: str, job: dict):
             # not at all (2026-11-30: a plain task had its thinking switched off at 4,000 tokens, which also makes
             # Qwen's server read the whole conversation again). A question that only asks still answers from its notes.
             state.update(then="refill")
+        before = len(job["answer"])
         finish = _talk(job_id, job, m, messages, definitions, state, has_editor, time.time() + job["limit"] * 60)
+        # A task (the form's Task: / Goal: lines) that says it's done with no file different: asked to carry on, twice
+        # at most (2026-12-01: "Becky walks faster" ended after 3 minutes on "Let me check the helper functions before
+        # editing", nothing changed, and was shown as done). A question that only asks isn't a task, and isn't asked.
+        is_task = bool(re.search(r"^\W*(?:Task|Goal)\s*:", question or "", re.I | re.M))
+        for _ in range(2):
+            if not (finish == "stop" and is_task and job["can_edit"] and job.get("tree_began") is not None
+                    and _tree(job) == job["tree_began"] and not NOTHING.search(job["answer"][before:])
+                    and not job.get("needs_you") and not job["stop"].is_set()):
+                break
+            with _lock:
+                job["steps"].append({"tool": "nothing", "arguments": {}, "ok": True,
+                                     "summary": "it stopped with no file changed: asked to make the change, or say why not"})
+            messages.append({"role": "assistant", "content": job["answer"][before:].strip() or "(done)"})
+            messages.append({"role": "user", "content": (
+                "(Code AI checked: no file in the project is different, so the task isn't done. You stopped without "
+                "calling a tool: saying what you'll do next isn't doing it. Carry on now: make the change with your "
+                "tools, then finish with your note. If it truly needs no change, answer with one line that starts "
+                "NOTHING TO CHANGE: and says why. If you can't do it, call needs_you and say what's in the way.)")})
+            _say(job_id, "\n\n*(No file was changed: asked to make the change, or say why none is needed.)*\n\n")
+            before = len(job["answer"])
+            finish = _talk(job_id, job, m, messages, definitions, state, has_editor,
+                           time.time() + max(5.0, job["limit"] / 2) * 60)
+        if (finish == "stop" and is_task and job["can_edit"] and job.get("tree_began") is not None
+                and _tree(job) == job["tree_began"] and not NOTHING.search(job["answer"][before:])):
+            job["no_change"] = True
         if finish == "time":
             finish = _rescue(job_id, job, m, instructions, definitions, state, has_editor, question)
     if finish == "stopped":
@@ -376,7 +402,15 @@ def _answer(job_id: str, job: dict):
     if job.get("tests_note") and not job["stop"].is_set():
         _say(job_id, "\n\n> ⚠ **It changed what these tests check. Look at each before trusting a pass:**\n> - "
              + "\n> - ".join(job["tests_note"]))
-    if _claims_changes(job):   # (2026-11-28: one said "I modified main.cpp" after 12 failed edits)
+    # a task that ends with no file changed isn't done, whatever its reason: it's the user's to read (2026-12-01: asked
+    # for goblins that swim, it found the game has nothing to build that from and said so, rightly, and was shown as
+    # done with "It says it changed files, but no file was changed")
+    why_nothing = re.findall(r"^\W*NOTHING TO CHANGE\W*(.*)$", job["answer"], re.M)
+    changed_nothing = (bool(re.search(r"^\W*(?:Task|Goal)\s*:", question or "", re.I | re.M)) and job["can_edit"]
+                       and not _touched(job) and not job["stop"].is_set() and not job.get("needs_you"))
+    if changed_nothing:
+        pass   # (its own message, below: on hold)
+    elif _claims_changes(job):   # (2026-11-28: one said "I modified main.cpp" after 12 failed edits)
         _say(job_id, "\n\n> ⚠ **It says it changed files, but no file was changed.** Its edits failed: check the "
                      "steps above before trusting this answer.")
         _update(job_id, message="It says it changed files, but no file was changed.")
@@ -413,6 +447,10 @@ def _answer(job_id: str, job: dict):
     elif checked and not checked["passed"] and fixed:
         hold = (f"The final check still fails after {fixed} fix turn{'' if fixed == 1 else 's'}: " + ", ".join(
             r["name"] for r in checked["results"] if not r["passed"]) + ". It's left for you.")
+    elif changed_nothing:
+        hold = ("It changed nothing, and says why: " + " ".join(why_nothing[-1].split())[:300] if why_nothing and
+                why_nothing[-1].strip() else "It stopped without changing any file: the task isn't done. Its answer "
+                "says what it found.")
     if not hold and job.get("by_hand") and _touched(job) and not job["stop"].is_set() and finish != "unable":
         hold = ("It was cut off before it said it was finished (see its steps), so look closely. " if finish in (
                     "cut", "length") else "") + "Ready for you to check" + (
@@ -425,6 +463,128 @@ def _answer(job_id: str, job: dict):
         _say(job_id, "\n\n---\n**On hold for you.** " + hold + " Its work is kept in the folder as it is.")
     _update(job_id, status="done")
     _save_answer(job, "done")
+
+
+HASH_COMMENTS = re.compile(r"\.(txt|py|sh|zsh|bash|ya?ml|toml|cfg|ini|conf|cmake|rb|pl|mk|yarn)$|(^|/)(CMakeLists\.txt|Makefile)$", re.I)
+
+
+def _code_only(path: str, text: str) -> str:
+    """A file's text without its comments, blank lines and spacing: two texts that differ only in those are one."""
+    hashed = bool(HASH_COMMENTS.search(path))
+    out = []
+    for line in text.splitlines():
+        line = COMMENT.sub("", line)
+        if hashed:
+            line = re.sub(r"(^|\s)#.*$", "", line)
+        line = "".join(line.split())
+        if line:
+            out.append(line)
+    return "\n".join(out)
+
+
+def _edit_target(job: dict, name: str, arguments: str) -> tuple | None:
+    """Before an edit tool runs: (the file's path, its text now), to see afterwards what the edit did."""
+    if name not in ("replace_in_file", "write_file"):
+        return None
+    try:
+        path = str(json.loads(arguments or "{}").get("path") or "")
+    except (ValueError, AttributeError):
+        return None
+    work = job.get("work_folder", "")
+    full = path if os.path.isabs(path) else os.path.join(work, path)
+    try:
+        return full, open(full, encoding="utf-8", errors="replace").read()
+    except OSError:
+        return None   # (a new file)
+
+
+def _comment_churn(job: dict, state: dict, editing: tuple, result: str, summary: str) -> tuple[str, str, bool]:
+    """After an edit that worked: was it comments and spacing only? The third such edit in a row to one file is told
+    so; from the fifth, the edit is undone and refused. (2026-11-30 and 12-01: a number was changed in one edit, then
+    its comment rewritten for ten minutes, 35 edits, until the file was mangled and put back with the number lost.)"""
+    full, before = editing
+    try:
+        after = open(full, encoding="utf-8", errors="replace").read()
+    except OSError:
+        return result, summary, True
+    row = state.setdefault("comment_edits", {})
+    if _code_only(full, before) != _code_only(full, after):
+        row[full] = 0
+        return result, summary, True
+    row[full] = row.get(full, 0) + 1
+    name = os.path.basename(full)
+    if row[full] >= 5:
+        try:
+            with open(full, "w", encoding="utf-8") as f:
+                f.write(before)
+        except OSError:
+            pass
+        with _lock:
+            job["steps"].append({"tool": "comments", "arguments": {}, "ok": True,
+                                 "summary": f"refused: only comments changed in {name}, {row[full]} edits running"})
+        return (f"Not done, and {name} is as it was before this edit: this was the {row[full]}th edit in a row to it "
+                "that changed only comments or spacing. Its comments are good enough. Leave them, and go on with "
+                "the task: the next thing it needs, its checks, or your closing note.", "comments only: refused", False)
+    if row[full] >= 3:
+        result += (f"\n\n(That's {row[full]} edits in a row to {name} that changed only comments or spacing; what it "
+                   "does is as before. Don't polish its comments: go on with the task.)")
+    return result, summary, True
+
+
+def _related_tests(job_id: str, job: dict, question: str, named: list[str]) -> list[str]:
+    """More tests for the final check than the task names: the working model is shown what changed and the project's
+    tests by name, and picks the few likeliest to break (auto_tests in settings.json: how many; 0: none). The user,
+    2026-12-01: "I don't want to do research before giving him a prompt"; that night PADDY was moved, the three checks
+    the task named passed, and missionsTest, which nobody named, failed on where his icon used to be. Asked once a job."""
+    if "picked_tests" in job:
+        return job["picked_tests"]
+    job["picked_tests"] = []
+    work, most = job.get("work_folder", ""), int(settings.get().get("auto_tests", 4) or 0)
+    known = checks.names(work) if work else []
+    changed = _touched(job)
+    if most <= 0 or len(known) < 2 or not changed or job["stop"].is_set():
+        return []
+    try:
+        import subprocess
+        diff = subprocess.run(["git", "-C", work, "diff", "HEAD", "--unified=1", "--no-color"], capture_output=True,
+                              text=True, errors="replace", timeout=60).stdout
+    except (OSError, subprocess.SubprocessError):
+        diff = ""
+    m = settings.model(job["model"]) or {}
+    ask = ("A change was just made in a project, and its tests are about to be run. Pick the tests most likely to "
+           "break because of this change: ones that test the thing changed, or that count on how it was before "
+           "(where something stood, what a number was, what a name was).\n\nThe request:\n" + (question or "")[:1500]
+           + "\n\nFiles changed: " + ", ".join(changed[:40]) + "\n\nThe changes:\n" + diff[:7000]
+           + "\n\nThe project's tests, by name:\n" + ", ".join(known)
+           + (f"\n\nAlready being run: {', '.join(named)}." if named else "")
+           + f"\n\nAnswer with one line and nothing else: TESTS: then up to {most} names from that list, the likeliest "
+             "first, with commas between them. TESTS: NONE if none fits.")
+    _update(job_id, message="Picking the tests this change is likeliest to affect...")
+    out, ends = {"text": "", "thought": 0}, time.time() + 120
+    try:
+        for kind, piece in models.stream(job["model"], [{"role": "user", "content": ask}],
+                                         settings.template(m, "off"), job["stop"], None,
+                                         lambda: time.time() > ends or len(out["text"]) > 500):
+            if kind == "answer":
+                out["text"] += piece
+            elif kind == "finish":
+                break
+    except models.ModelError:
+        return []
+    said = re.search(r"TESTS\s*:\s*([^\n]*)", out["text"], re.I)
+    lower = {k.lower(): k for k in known}
+    picked = []
+    for w in re.findall(r"[\w.\-]+", said.group(1) if said else ""):
+        k = lower.get(w.lower())
+        if k and k not in named and k not in picked:
+            picked.append(k)
+    picked = picked[:most]
+    job["picked_tests"] = picked
+    with _lock:
+        job["steps"].append({"tool": "tests_picked", "arguments": {}, "ok": True,
+                             "summary": ("also running " + ", ".join(picked)) if picked else "no more tests picked"})
+    _update(job_id, message="")
+    return picked
 
 
 def _final_check(job_id: str, job: dict, question: str, again: bool = False) -> dict | None:
@@ -444,17 +604,34 @@ def _final_check(job_id: str, job: dict, question: str, again: bool = False) -> 
     names = list(dict.fromkeys(names))
     if not names:
         return None
+    if not job.get("by_hand"):
+        # the tests it ran itself count too, whatever they said then (2026-12-01: it ran onfootTest, saw it fail, asked
+        # the user about it, and the final check, which hadn't been told of that test, said passed)
+        known = set(checks.names(work))
+        with _lock:
+            ran = [str((x.get("arguments") or {}).get("name") or "").strip() for x in job["steps"]
+                   if x.get("tool") == "run_check"]
+        names += [n for n in dict.fromkeys(ran) if n in known and n not in names]
+    picked = [] if job.get("by_hand") else _related_tests(job_id, job, question, names)
+    names += [n for n in picked if n not in names]
     _update(job_id, status="checking")
     with _lock:   # (where the stories end in the run's steps and thinking: the page's "After the stories")
         if job.get("plan") and not again:
             job["plan"].update(after_steps_at=len(job["steps"]), after_thinking_at=len(job["thinking"]))
     _say(job_id, "\n\n---\n**Final check again (after the fix turn):**\n" if again else
          "\n\n---\n**Final check (Code AI, after it finished):**\n")
+    if picked and not again:
+        _say(job_id, f"\n*(Also run, picked as the tests this change is likeliest to affect: {', '.join(picked)}.)*\n")
     results, reports = [], []
     for name in names:
         if job["stop"].is_set():
             break
         passed, output = checks.passes(work, name)
+        if not passed and checks.BEFORE_NOTE in output:
+            # (it fails the same without this task's changes: shown, not counted, and no fix turn spent on it)
+            results.append({"name": name, "passed": True, "before": True})
+            _say(job_id, f"\n- {name}: ⚠ fails, and failed before this task too (not counted)")
+            continue
         results.append({"name": name, "passed": passed})
         _say(job_id, f"\n- {name}: {'✅ passed' if passed else '❌ FAILED'}")
         if not passed:
@@ -508,23 +685,36 @@ def _shape(line: str) -> str:
     return COMPARE.sub("?", NUMBER.sub("N", _code(line)))
 
 
-def _rule_changes(name: str, before: str, after: str) -> list[str]:
+def _same_data(line: str) -> str:
+    """A line's code with its numbers as numbers (-162.697260 and -162.69726 are one), to match a line of a test's
+    copy of a data file with the line of the real one."""
+    return NUMBER.sub(lambda n: repr(float(re.sub(r"[fFuUlL]+$", "", n.group()))) if re.search(r"\d", n.group()) else n.group(),
+                      _code(line))
+
+
+def _rule_changes(name: str, before: str, after: str, mirrored: frozenset = frozenset()) -> list[str]:
     """Between two texts of one test file: its checks taken out, and its lines that are the same but for a number or
-    a comparison (see _tests_weaker)."""
+    a comparison (see _tests_weaker). mirrored: the lines this job wrote into files that aren't tests; a test's line
+    changed to one of those is its copy of the data kept in step (2026-11-30: PADDY moved in data/planets/verdant.txt
+    and in the tests' copy of it, tests/story/data/planets/verdant.txt, was put on hold as a test bent), not listed."""
     out = []
     old, new = before.splitlines(), after.splitlines()
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
         if tag not in ("replace", "delete"):
             continue
         added = new[j1:j2]
-        for k, line in enumerate(old[i1:i2], i1 + 1):
+        free = list(range(len(added)))   # (each new line is one old line's twin at most, the nearest in order first:
+        for k, line in enumerate(old[i1:i2], i1 + 1):   # four route points were each paired with the first new one)
             if not _code(line):
                 continue
             check = bool(ASSERTION.search(_code(line)))
-            twin = next((a for a in added if _shape(a) == _shape(line) and _code(a) != _code(line)), None)
-            if twin is not None:
-                out.append(f"{name} line {k}, {'a check' if check else 'what a test sets up'}: "
-                           f"`{_code(line)[:120]}` is now `{_code(twin)[:120]}`")
+            at = next((n for n in free if _shape(added[n]) == _shape(line)), None)
+            if at is not None:
+                free.remove(at)
+                twin = added[at]
+                if _code(twin) != _code(line) and _same_data(twin) not in mirrored:
+                    out.append(f"{name} line {k}, {'a check' if check else 'what a test sets up'}: "
+                               f"`{_code(line)[:120]}` is now `{_code(twin)[:120]}`")
             elif check and not any(ASSERTION.search(_code(a)) for a in added):
                 out.append(f"{name} line {k}, a check taken out: `{_code(line)[:120]}`")
     return out
@@ -546,6 +736,19 @@ def _tests_weaker(job: dict, question: str) -> list[str]:
         return []
     count = lambda text: sum(1 for l in (text or "").splitlines() if ASSERTION.search(_code(l)))
     out = []
+    mirrored = set()   # the lines this job wrote into files that aren't tests (see _rule_changes)
+    for name in sorted(now):
+        if now.get(name) == began.get(name) or TEST_FILE.search(name) or "build" in name.split("/") or not now[name]:
+            continue
+        try:
+            if os.path.getsize(os.path.join(work, name)) > 2_000_000:
+                continue
+            text = open(os.path.join(work, name), encoding="utf-8", errors="replace").read()
+        except OSError:
+            continue
+        was = set((worktrees.committed(work, name) or "").splitlines())
+        mirrored |= {_same_data(l) for l in text.splitlines() if l not in was and _code(l)}
+    mirrored = frozenset(mirrored)
     for name in sorted(now):
         if now.get(name) == began.get(name) or not TEST_FILE.search(name) or "build" in name.split("/"):
             continue
@@ -560,7 +763,7 @@ def _tests_weaker(job: dict, question: str) -> list[str]:
             after = open(os.path.join(work, name), encoding="utf-8", errors="replace").read()
         except OSError:
             continue
-        out += _rule_changes(name, before, after)
+        out += _rule_changes(name, before, after, mirrored)
     return out[:20] + ([f"...and {len(out) - 20} more like these."] if len(out) > 20 else [])
 
 
@@ -1514,6 +1717,8 @@ def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline, ca
     seen = {}             # the looking calls made in this conversation, since its last change, each with its result (the search breaker)
     same = {"key": None, "result": "", "row": 0}   # the same call with the same result, in a row (any tool)
     asked = {}            # how often each of those was asked for again and shown
+    refusals = {}         # how often each exact call was refused, in a row or not (see below)
+    closed = False        # it was given its one turn to write a closing note (stuck on one call)
     lines = {}            # its thinking's lines, counted (the repeat detector)
     loop = {"caught": False, "buffer": "", "turn": "", "steps_began": len(job["steps"])}
     skips = {"row": 0, "rest": False, "why": ""}   # repeats skipped in a row; 3: its next turn has no tools
@@ -1533,8 +1738,11 @@ def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline, ca
         # times in one story), and a call to look at something isn't run this turn
         soft = bool(skips["rest"] and not out and not state.get("wrapped") and models.vlm(m) and definitions
                     and settings.get().get("vlm_reuse", True))
+        closing = bool(state.pop("close_now", False))   # (see below: its one turn to write its closing note)
+        if closing:
+            soft = False
         rested = skips["rest"] and not out and not soft
-        last = out or (skips["rest"] and not soft)
+        last = out or (skips["rest"] and not soft) or closing
         skips["rest"] = False
         if capped and step == most:   # (it's told: else it goes on calling tools that aren't there)
             messages.append({"role": "user", "content": LAST_TURN})
@@ -1705,6 +1913,8 @@ def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline, ca
             continue
         if finish in ("stopped", "lost") or not calls:
             return finish
+        if closing:
+            return "stop"   # (it was given no tools and asked for one all the same: what it wrote is its note)
         broken = unread = 0   # (a whole call came through: the tries again are for failures in a row)
         # it wants to look at something: what it said before (if anything) was it thinking out loud
         with _lock:
@@ -1807,11 +2017,14 @@ def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline, ca
                     what = _short(arguments).get("command") or _short(arguments).get("name") or name
                     _update(job_id, paused=str(what)[:80], paused_at=time.time())
                 began = time.time()
+                editing = _edit_target(job, name, arguments)
                 result, summary, ok = tools.run(
                     name, arguments, job["changes"], job.get("can_run", False),
                     open_editor=(lambda path: _update(job_id, editor_path=path)) if has_editor else None,
                     can_build=job.get("build_check", True), can_delete=job.get("can_delete", False),
                 )
+                if editing and ok:
+                    result, summary, ok = _comment_churn(job, state, editing, result, summary)
                 if running:
                     took = time.time() - began
                     until[0] += took
@@ -1819,6 +2032,8 @@ def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline, ca
                         job["paused"] = ""
                         if job["phase_began"]:
                             job["phase_began"] += took
+            if summary.endswith("refused"):
+                refusals[key] = refusals.get(key, 0) + 1
             if not summary.endswith("refused"):
                 if key == same["key"] and result == same["result"]:
                     same["row"] += 1
@@ -1861,6 +2076,37 @@ def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline, ca
                                      "summary": f"told it has about {max(1, round(left / 60))} minutes left"})
         if job.get("needs_you"):
             return "asked"   # (it handed the task to the user: this part ends here)
+        if not closed and (same["row"] >= 5 or (refusals and max(refusals.values()) >= 3)):
+            # Stuck on one call (five times running, or refused three times): it isn't cut off, it's given one turn
+            # with no tools to write its closing note, and that ends the part as finished; the checks then say whether
+            # the work is good. (2026-12-01: twice in one night a part's work was done and it couldn't stop, asking for
+            # one search or one grep until the breaker cut it; cut off, a plan's step stops the whole run: "6 of 8
+            # steps done", the last two never started.) Taking the tools away costs Qwen one re-read of the conversation.
+            closed = True
+            state["close_now"] = True
+            messages.append({"role": "user", "content": (
+                "(You're asking for the same thing over and over, and it won't change. This part ends now: there are "
+                "no tools this turn. Write your closing note: what you changed, what you checked, and anything you "
+                "couldn't settle.)")})
+            with _lock:
+                job["steps"].append({"tool": "loop", "arguments": {}, "ok": True,
+                                     "summary": "stuck on one call: no tools, asked for its closing note"})
+            _update(job_id, status="thinking")
+            continue
+        if refusals and max(refusals.values()) >= 6:
+            # one exact call refused six times, with other turns between (2026-12-01: a search for BECKY asked 55 times
+            # in 8 minutes, each no-tools turn between answering "I'm stuck repeating a search, giving my closing
+            # answer now" and then asking again; eight in a row never came). Its work is done or it isn't: the checks
+            # say. Words like those, with files changed, count as its ending.
+            said = "".join(str(x.get("content") or "") for x in messages[-12:] if x.get("role") == "assistant")
+            claims = bool(re.search(r"closing (answer|note)|i('ve| have) finished|is (done|complete|in place)|"
+                                    r"have (what|everything) i need|summar", said, re.I))
+            with _lock:
+                job["steps"].append({"tool": "loop", "arguments": {}, "ok": True,
+                                     "summary": "asked for one thing six times after being refused: this part is ended"})
+            _say(job_id, "\n\n*(It kept asking for the same thing after being refused six times, so this part was "
+                         "ended" + (": it had said its work was done.)*\n" if claims else ".)*\n"))
+            return "stop" if claims and _touched(job) else "cut"
         if same["row"] >= 8:
             with _lock:
                 job["steps"].append({"tool": "loop", "arguments": {}, "ok": True,

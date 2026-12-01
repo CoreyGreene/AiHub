@@ -141,36 +141,34 @@ def find(work: str, name: str) -> dict | None:
 
 
 def names(work: str) -> list[str]:
-    """The names a folder's pattern checks can run (its tests): from each one's "exists" (e.g. "tests/{name}.cpp"), the
-    files there whose name fits its pattern. For the page's picker, so nobody has to remember what a test is called."""
+    """The names a folder's pattern checks can run (its tests): from each one's "exists" (e.g. "tests/{name}.cpp", or
+    "tests/{name}.c*": a test in C or C++), the files there whose name fits its pattern. For the page's picker, so
+    nobody has to remember what a test is called."""
+    import glob
     out = []
     for c in for_folder(work):
         if not (c.get("pattern") and c.get("exists") and "{name}" in c["exists"]):
             continue
-        before, after = c["exists"].split("{name}", 1)
-        folder = (Path(work).expanduser() / before).parent if not before.endswith("/") else Path(work).expanduser() / before
-        start = "" if before.endswith("/") else Path(before).name
-        try:
-            files = sorted(f.name for f in folder.iterdir() if f.is_file())
-        except OSError:
-            continue
-        for f in files:
-            if f.startswith(start) and f.endswith(after) and len(f) > len(start) + len(after):
-                name = f[len(start):len(f) - len(after)] if after else f[len(start):]
-                if re.fullmatch(c["pattern"], name) and name not in out:
-                    out.append(name)
-    return out
+        top = str(Path(work).expanduser())
+        shape = re.compile("(.*)".join(".*".join(re.escape(bit) for bit in part.split("*"))
+                                       for part in c["exists"].split("{name}", 1)) + "$")
+        for f in sorted(glob.glob(os.path.join(glob.escape(top), c["exists"].replace("{name}", "*")))):
+            m = shape.match(os.path.relpath(f, top))
+            if m and os.path.isfile(f) and re.fullmatch(c["pattern"], m.group(1)) and m.group(1) not in out:
+                out.append(m.group(1))
+    return sorted(out)
 
 
 def gone(work: str, name: str) -> str:
-    """A check found by its pattern whose "exists" file (e.g. "tests/{name}.cpp") isn't in the work folder: that
-    file's path, else "". (2026-11-29: a story deleted hoverboardTest, its Done when said no hoverboardTest is left,
-    and the test, named there, was run after it: "No rule to make target", and the run stopped.)"""
+    """A check found by its pattern whose "exists" file (e.g. "tests/{name}.cpp"; * allowed) isn't in the work folder:
+    that file's path, else "". (2026-11-29: a story deleted hoverboardTest, its Done when said no hoverboardTest is
+    left, and the test, named there, was run after it: "No rule to make target", and the run stopped.)"""
+    import glob
     for c in for_folder(work):
         if (c.get("pattern") and c.get("exists") and re.fullmatch(c["pattern"], name or "")
                 and not any(c["name"].lower() == (name or "").lower() for c in for_folder(work))):
             want = c["exists"].replace("{name}", name)
-            return "" if (Path(work).expanduser() / want).exists() else want
+            return "" if glob.glob(os.path.join(glob.escape(str(Path(work).expanduser())), want)) else want
     return ""
 
 
@@ -187,6 +185,45 @@ def named_in(work: str, text: str) -> list[str]:
     return out
 
 
+def _loose(work: str) -> set[str] | None:
+    """The files in the work folder's repo that Git doesn't know and doesn't ignore (new files, not build output)."""
+    try:
+        p = subprocess.run(["git", "-C", work, "ls-files", "--others", "--exclude-standard", "-z", "--full-name", ":/"],
+                           capture_output=True, text=True, errors="replace", timeout=60)
+        top = subprocess.run(["git", "-C", work, "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                             timeout=30).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if p.returncode or not top:
+        return None
+    return {os.path.join(top, n) for n in p.stdout.split("\0") if n}
+
+
+def _clear(work: str, before: set[str] | None, only=None) -> str:
+    """Take away the new files a check or a failed command left in the work folder (2026-11-30: a test's pictures at
+    the top of the worktree, and sed -i's half-written copy, both left for the user to find in their merge): those not
+    there before, that Git doesn't know. Returns a line for the model, or ""."""
+    now = _loose(work) if before is not None else None
+    if now is None:
+        return ""
+    gone = []
+    for path in sorted(now - before):
+        if only is not None and not only(os.path.basename(path)):
+            continue
+        try:
+            os.remove(path)
+            gone.append(os.path.relpath(path, work))
+        except OSError:
+            pass
+    if not gone:
+        return ""
+    return (f"\n(Cleared {len(gone)} file{'s' if len(gone) != 1 else ''} it left behind: {', '.join(gone[:6])}"
+            f"{'...' if len(gone) > 6 else ''}.)")
+
+
+SED_COPY = re.compile(r"^\.!\d+!")   # (macOS sed -i's working copy, left when it can't rename it over the file)
+
+
 def run(work: str, name: str) -> tuple[str, str]:
     """Run the check called name in the work folder. Returns (output for the model, a short summary)."""
     found = find(work, name)
@@ -200,10 +237,50 @@ def run(work: str, name: str) -> tuple[str, str]:
     if BUILDING.search(found["command"]):
         from . import worktrees   # (a new worktree's background build: wait for it, not race it)
         waited = worktrees.wait_prebuild(work)
+    loose = _loose(work)
     passed, output = _sandboxed(Path(work).resolve(), found["command"],
                                 min(int(found.get("timeout") or DEFAULT_TIMEOUT), MOST_SECONDS), own=True)
+    output += _clear(work, loose)   # (a test's pictures and saves: not the task's work)
+    if not passed and failed_before(work, found["name"]):
+        output += BEFORE_NOTE
     head = f"Check {found['name']} ({found['command']}): {'passed' if passed else 'FAILED'}."
     return f"{waited}{head}\n{output}", f"{found['name']}: {'passed' if passed else 'failed'}"
+
+
+_before: dict[tuple, bool] = {}   # (the main repo, its commit, a test) -> it fails there too
+
+
+def failed_before(work: str, name: str) -> bool:
+    """A test that failed in a worktree: does it fail the same in the repo the worktree was made from, without the
+    task's changes? (2026-12-01: a rename's fix turns and half an hour went on driveTest, which fails on main.) Only
+    for a test found by a pattern, in a worktree whose branch starts from the main repo's current commit, with nothing
+    uncommitted there: else the two aren't the same code, and it says no. The answer is kept for that commit."""
+    found, main = find(work, name), _main_repo(work)
+    if not (found and found.get("pattern") and main and _key(main) != _key(work)):
+        return False
+
+    def git(folder, *args):
+        return subprocess.run(["git", "-C", folder, *args], capture_output=True, text=True, errors="replace", timeout=60)
+    try:
+        head = git(main, "rev-parse", "HEAD").stdout.strip()
+        if not head or git(main, "status", "--porcelain", "--untracked-files=no").stdout.strip():
+            return False
+        if git(work, "merge-base", "HEAD", head).stdout.strip() != head:
+            return False
+    except (OSError, subprocess.SubprocessError):
+        return False
+    key = (_key(main), head, name)
+    if key not in _before:
+        if not (Path(main) / "build").exists():
+            return False
+        passed, _ = _sandboxed(Path(main).resolve(), found["command"],
+                               min(int(found.get("timeout") or DEFAULT_TIMEOUT), MOST_SECONDS), own=True)
+        _before[key] = not passed
+    return _before[key]
+
+
+BEFORE_NOTE = ("\n(Code AI ran this test in the project as it was before your work, and it fails there too. It isn't "
+               "yours to fix, and it doesn't count against the task: leave it, and say so in your closing note.)")
 
 
 def passes(work: str, name: str) -> tuple[bool, str]:
@@ -226,6 +303,9 @@ PREFIXES = {"time", "nohup", "env", "exec", "command", "xcrun", "nice", "caffein
 def needs_you(command: str) -> str:
     """The first program in command (in any of its parts: ; && || | $( ) and backticks) that needs the user: its
     name, else ""."""
+    # (a heredoc's lines are a script's text, not commands: 2026-12-01, python3 - <<'EOF' ... open(path) ... was
+    # refused as macOS's "open", three times in one task)
+    command = re.sub(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?\n\s*\2[ \t]*(?=\n|$)", "", command or "", flags=re.S)
     for part in re.split(r"[;&|\n`]|\$\(|\(|\)", command or ""):
         words = part.split()
         while words and (words[0] in PREFIXES or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=\S*", words[0])
@@ -255,7 +335,14 @@ def run_command(work: str, command: str, timeout: int = DEFAULT_TIMEOUT, lock_te
             timeout = BUILD_TIMEOUT   # (a build or tests: longer; the time limit doesn't count it either)
         from . import worktrees   # (a new worktree's background build: this one waits for it, not races it)
         waited = worktrees.wait_prebuild(work)
+    loose = _loose(work)
     passed, output = _sandboxed(Path(work).resolve(), command, timeout, lock_tests=lock_tests)
+    if any((c := find(work, w)) and c.get("pattern") for w in set(re.findall(r"[A-Za-z0-9_.\-]+", command))):
+        output += _clear(work, loose)   # (a test run by hand: its pictures and saves aren't the task's work either)
+    if _clear(work, loose, SED_COPY.search):   # (whether it "worked" or not: 85 of them were left by one loop of sed -i)
+        output += ("\n(sed -i leaves a stray copy of each file here (a command of yours can't rename or delete "
+                   "files in the work folder), and may not have changed the file at all. The copies were cleared. "
+                   "Check the files, and change them with replace_in_file.)")
     if not passed:
         # (a test run by hand that has a check of its own: the check has fewer limits, and is the one that counts)
         named = [w for w in dict.fromkeys(re.findall(r"[A-Za-z0-9_.\-]+", command))

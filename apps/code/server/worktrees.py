@@ -168,7 +168,10 @@ _prebuild_lock = threading.Lock()
 def prebuild(path: str) -> bool:
     """Start building a new worktree in the background (a CMake project with no build folder yet)."""
     folder = Path(path)
-    if not (folder / "CMakeLists.txt").exists() or (folder / "build").exists():
+    # (a build folder with nothing to build from counts as none: one left half-made when Code AI was restarted
+    # mid-build, 2026-12-01, and the task's first build failed)
+    made = any((folder / "build" / f).exists() for f in ("Makefile", "build.ninja"))
+    if not (folder / "CMakeLists.txt").exists() or made:
         return False
     cores = os.cpu_count() or 8
     command = f"cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j {cores}"

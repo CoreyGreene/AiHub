@@ -421,7 +421,8 @@ class Changes:
             entry.update(after=_sha(path.read_bytes()), diff="")
             entry.pop("deleted", None)
             entry.pop("moved_to", None)
-            return "put back as it was before you changed it"
+            return ("put back as it was before you changed it: every change you made to it is gone, the ones "
+                    "that worked too, so make again the ones the task needs")
         if path.exists():
             path.unlink()
         entry.update(after="", diff="", deleted=True)
@@ -629,7 +630,8 @@ def restore_file(path: str, changes: Changes) -> tuple[str, str]:
             raise ToolError(f"{_show(file)} wasn't changed in this task, so there's nothing to put back.")
         file.parent.mkdir(parents=True, exist_ok=True)
         changes.write(file, text)
-        what = "put back as it was when your work began"
+        what = ("put back as it was when your work began: every change you made to it is gone, the ones that "
+                "worked too, so make again the ones the task needs")
     return f"{_show(file)}: {what}.", what
 
 
@@ -953,10 +955,15 @@ def instructions(can_edit: bool = False, work_folder: str = "", can_run: bool = 
         rights = (
             "For this question you may also change files, with write_file, replace_in_file and make_runnable, "
             "inside the same folders. Read a file before changing it, change only what the question needs, and "
-            "prefer replace_in_file for small changes. If a change goes wrong, restore_file puts that file back as it "
+            "prefer replace_in_file for small changes. Comments: touch only the one on a line you're changing "
+            "anyway, and only the words in it that would now be untrue. Don't go through other files to update "
+            "comments or notes that mention the old value or name: list those files in your closing note instead "
+            "(2026-12-01: a two-number change became 85 files of comment edits). Don't add a comment about your "
+            "change (who asked, the date, what it was before): Git shows that. If a change goes wrong, restore_file puts that file back as it "
             "was before you touched it (don't look for backups yourself). "
             + ("You may also delete, move and rename files in your work folder (it's your own worktree), with "
-               "delete_file and move_file: each is backed up first and restore_file puts it back. " if can_delete
+               "delete_file and move_file: each is backed up first and restore_file puts it back. A helper script you "
+               "write for the job isn't part of the work: delete it before you finish. " if can_delete
                else "Nothing can be deleted or moved. ")
             + "When you're done, say which files you changed (deleted, moved) and what you changed in each.\n"
             "Runnable files: you can mark a file runnable (executable) yourself: write_file with runnable: true, or "

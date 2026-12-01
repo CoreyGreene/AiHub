@@ -53,8 +53,8 @@ def start(prompt: str, model: str = "", thinking: str = "", can_edit: bool = Fal
         except (worktrees.WorktreeError, OSError, subprocess.SubprocessError) as err:
             raise AskError(400, f"Couldn't make the worktree: {err}") from err
         work = made["work"]
-        if not made["existing"] and build_check:
-            worktrees.prebuild(made["path"])   # (its first build, in the background, while the model reads)
+        if build_check:   # (also a worktree that was there already with no build folder: one made by hand, 2026-11-30,
+            worktrees.prebuild(made["path"])   # cost its task a failed final check and a fix turn to run cmake)
     if editor_path:
         try:
             with tools.scoped([work] if work else None):

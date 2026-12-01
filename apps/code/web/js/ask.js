@@ -339,6 +339,8 @@ export function stepText(s) {
   if (s.tool === "needs_you") return `Stopped to ask you`;
   if (s.tool === "room") return `Made room in the conversation`;
   if (s.tool === "nothing") return `No file changed`;
+  if (s.tool === "comments") return `Comment edits stopped`;
+  if (s.tool === "tests_picked") return `Picked tests`;
   if (s.tool === "final_fix") return `Fix turn after the final check`;
   if (s.tool === "finder_search") return `Asked the project's index "${a.question || a.query || ""}"`;
   if (s.tool === "read_notes") return `Read its notes (${a.action || "list"}${a.turn ? `, turn ${a.turn}` : ""}${a.part ? ` ${a.part}` : ""}${a.query ? ` "${a.query}"` : ""})`;
