@@ -21,9 +21,8 @@ _models: dict[str, object] = {}
 
 def voices() -> list[dict]:
     """The voices to pick from: [{id, name, about}], only those whose model is here."""
-    folder = settings.models_folder()
     return [{"id": v["id"], "name": v["name"], "about": v.get("about", "")}
-            for v in settings.get()["voices"] if (folder / v["model"] / "config.json").is_file()]
+            for v in settings.get()["voices"] if (settings.model_folder(v["model"]) / "config.json").is_file()]
 
 
 def _voice(voice_id: str) -> dict:
@@ -35,7 +34,7 @@ def _model(folder_name: str):
     if folder_name not in _models:
         from mlx_audio.tts.utils import load_model
 
-        _models[folder_name] = load_model(str(settings.models_folder() / folder_name))
+        _models[folder_name] = load_model(str(settings.model_folder(folder_name)))
     return _models[folder_name]
 
 

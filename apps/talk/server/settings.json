@@ -2,6 +2,8 @@
   "_about": "Talk's settings, shared by every machine. Put this machine's own values in server/settings.local.json (git-ignored); it is laid over this file (the voice you pick, Always listening).",
   "_models_dir": "The folder holding Whisper and the voice models. When AiHub starts Talk it gives its own (the SoundModels folder), which wins.",
   "models_dir": "models",
+  "_models_here": "A second folder on this Mac's own disk, looked in first: a model kept there loads quicker than from an outside drive (set it in settings.local.json). Empty = only models_dir.",
+  "models_here": "",
   "_model": "The Whisper model folder (MLX format) in models_dir, for hearing: the mic buttons and Talk.",
   "model": "whisper-large-v3-turbo",
   "_language": "The language spoken, as a code like \"en\". Empty = Whisper works it out (a little slower, can guess wrong on very short clips).",

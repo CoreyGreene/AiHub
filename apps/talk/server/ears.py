@@ -14,7 +14,7 @@ class NotHeard(Exception):
 
 
 def model_folder():
-    return settings.models_folder() / settings.get()["model"]
+    return settings.model_folder(settings.get()["model"])
 
 
 def last_used() -> float:

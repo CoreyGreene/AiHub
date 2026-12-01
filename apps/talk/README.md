@@ -43,6 +43,8 @@ Her settings page picks hers.
 - `web/`: the page (plain HTML, CSS and JS).
 - Models (in AiHub's `SoundModels`): Whisper, the voices, and `openWakeWord/` (the wake word and its two helpers).
   Nothing is downloaded while it runs.
+  `models_here` in `server/settings.local.json`: a folder on the Mac's own disk, looked in first. Whisper and
+  her voice kept there load quickly when the rest are on an outside drive.
 
 ## On its own
 

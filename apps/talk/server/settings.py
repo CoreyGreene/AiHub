@@ -37,6 +37,17 @@ def models_folder() -> Path:
     return folder if folder.is_absolute() else ROOT / folder
 
 
+def model_folder(name: str) -> Path:
+    """Where a model is: in models_here if it's there (this Mac's own disk: quicker to load), else in models_dir."""
+    here = get().get("models_here")
+    if here:
+        here = Path(here).expanduser()
+        near = (here if here.is_absolute() else ROOT / here) / name
+        if near.is_dir():
+            return near
+    return models_folder() / name
+
+
 def set_local(key: str, value) -> None:
     """Change a setting on this machine only (the voice picked, always listening)."""
     path = ROOT / "server" / "settings.local.json"

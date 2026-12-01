@@ -493,7 +493,7 @@ class ModelWaker:
         from openwakeword.model import Model
 
         s = settings.get()
-        folder = settings.models_folder() / "openWakeWord"
+        folder = settings.model_folder("openWakeWord")
         wake = folder / f"{s['wake_word']}.onnx"
         if not wake.is_file():
             raise WakeError(f"The wake word model isn't here ({wake.name} in SoundModels/openWakeWord).")
