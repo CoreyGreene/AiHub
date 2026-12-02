@@ -399,13 +399,13 @@ function formError(text) {
   $("task-form-error").hidden = !text;
 }
 
-// The task's text in parts (the user, 2026-11-30: always the same form, so a box for each). The parts are joined
-// into the one prompt the server gets ("Task: ...", "Size: ...", "Goal: ..."), and a prompt in that form is split
-// back into them; any other text is shown as it is, in the plain box.
-// (The user, 2026-11-30: no boxes for "Leave alone" and "Notes": they're part of the goal. Such lines in a task stay
-// where they are, in the Goal box.)
-const PART_KEYS = [["task", "Task"], ["size", "Size"], ["goal", "Goal"], ["validate", "Validate"], ["done", "Done when"]];
-const PART_LINE = /^\s*(Task|Size|Goal|Validate|Done when)\s*:\s?(.*)$/i;
+// The task's text in parts (the user, 2026-12-02: always Task, Goal, Ignore, Validation, so a box for each). The
+// parts are joined into the one prompt the server gets ("Task: ...", "Goal: ...", "Ignore: ...", "Validation: ..."),
+// and a prompt in that form is split back into them; any other text is shown as it is, in the plain box.
+// Older tasks read the same: Leave alone is Ignore, Validate and Done when are Validation, and Size is left out.
+const PART_KEYS = [["task", "Task"], ["size", "Size"], ["goal", "Goal"], ["ignore", "Ignore"], ["ignore2", "Leave alone"],
+  ["validate", "Validation"], ["validate2", "Validate"], ["done", "Done when"]];
+const PART_LINE = /^\s*(Task|Size|Goal|Ignore|Leave alone|Validation|Validate|Done when)\s*:\s?(.*)$/i;
 
 function splitPrompt(text) {
   const parts = {};
@@ -423,12 +423,12 @@ function splitPrompt(text) {
   return parts.task !== undefined || parts.goal !== undefined || !(text || "").trim() ? parts : null;
 }
 
-// Validate: how the task is checked. The work folder's checks (GET api/checks: its named ones, and the tests its
+// Validation: how the task is checked. The work folder's checks (GET api/checks: its named ones, and the tests its
 // "any test" check can run) are picked by tapping, so no test's name has to be remembered; they're written into the
-// task as a "Validate:" line Code AI reads. A folder with no checks set: a line to type instead.
+// task as a "Validation:" line Code AI reads. A folder with no checks set: a line to type instead.
 let checkList = { named: [], tests: [] };
 let picked = new Set();
-let wanted = "";   // a task's own Validate text, kept until its folder's checks are here to match it against
+let wanted = "";   // a task's own Validation text, kept until its folder's checks are here to match it against
 
 async function loadChecks() {
   let data = { checks: [], tests: [] };
@@ -440,7 +440,7 @@ async function loadChecks() {
   $("task-prompt").value = $("task-parts").hidden ? $("task-prompt").value : joinParts();
 }
 
-function pickFrom(text) {   // the checks a Validate line names
+function pickFrom(text) {   // the checks a Validation line names
   const words = new Set((text || "").match(/[A-Za-z0-9_.-]+/g) || []);
   picked = new Set([...checkList.tests, ...checkList.named.map((c) => c.name)].filter((n) => words.has(n)));
 }
@@ -502,9 +502,9 @@ function joinParts() {
   const lines = [];
   const add = (label, value) => { if (value.trim()) lines.push(`${label}: ${value.trim()}`); };
   add("Task", $("task-part-title").value);
-  if ($("task-part-title").value.trim() || $("task-part-goal").value.trim()) add("Size", $("task-part-size").value);
   add("Goal", $("task-part-goal").value);
-  add("Validate", doneLine());
+  add("Ignore", $("task-part-ignore").value);
+  add("Validation", doneLine());
   return lines.join("\n");
 }
 
@@ -520,10 +520,10 @@ function fillParts(text) {
   const parts = splitPrompt(text);
   if (!parts) return false;
   $("task-part-title").value = parts.task || "";
-  $("task-part-size").value = ["small", "medium", "large"].find((x) => (parts.size || "").toLowerCase().startsWith(x)) || "small";
   $("task-part-goal").value = parts.goal || "";
-  // (a "Done when:" line from before reads the same as a Validate: line that names checks)
-  const how = parts.validate || "";
+  $("task-part-ignore").value = [parts.ignore, parts.ignore2].filter(Boolean).join("\n");
+  // (an old "Validate:" or "Done when:" line reads the same as a Validation: line that names checks)
+  const how = [parts.validate, parts.validate2].filter(Boolean).join(", ");
   const me = /\b(me|myself|mine|hand|manual|manually|i'?ll|i will)\b/i.test(how);
   wanted = me ? "" : [how, parts.done || ""].filter(Boolean).join(", ");
   $("task-part-done").value = wanted;
@@ -541,7 +541,7 @@ $("task-parts").addEventListener("input", () => {
 $("task-parts-switch").addEventListener("click", () => {
   const toParts = $("task-parts").hidden;
   if (toParts && !fillParts($("task-prompt").value)) {
-    formError("This text isn't in parts (Task:, Size:, Goal:...), so it stays as plain text.");
+    formError("This text isn't in parts (Task:, Goal:, Ignore:, Validation:), so it stays as plain text.");
     return;
   }
   formError("");

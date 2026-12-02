@@ -240,10 +240,17 @@ Do just this step, then finish with a short note for whoever does the next step:
 anything they need to know."""
 
 
-# "Validate: me" in a task (the user, 2026-11-30: some changes only they can judge, in the game): a line that starts
-# Validate: and says me, myself, by hand or manual. Code AI then runs no tests (the model can't either), only the
-# build, and the task ends on hold as ready for them to check. With "no build" on that line, not the build either.
-VALIDATE = re.compile(r"^\W*validate\W*:(.*\b(me|myself|mine|hand|manual|manually|i'?ll|i will)\b.*)$", re.I | re.M)
+# A task's form (the user, 2026-12-02): Task, Goal, Ignore, Validation. Ignore: what it mustn't change. Validation:
+# how it's checked, the tests Code AI's final check runs. The old names still read the same: Leave alone (Ignore),
+# Validate and Done when (Validation); Size is gone (nothing read it).
+VALIDATION = r"(?:Validation|Validate|Done when)"
+IGNORE = re.compile(r"^\W*(?:Ignore|Leave alone)\s*:", re.I | re.M)
+
+# "Validation: me" in a task (the user, 2026-11-30: some changes only they can judge, in the game): a Validation line
+# that says me, myself, by hand or manual. Code AI then runs no tests (the model can't either), only the build, and
+# the task ends on hold as ready for them to check. With "no build" on that line, not the build either.
+VALIDATE = re.compile(r"^\W*(?:validation|validate)\W*:(.*\b(me|myself|mine|hand|manual|manually|i'?ll|i will)\b.*)$",
+                      re.I | re.M)
 
 
 def by_hand(prompt: str) -> str:
@@ -288,6 +295,10 @@ def _answer(job_id: str, job: dict):
             + ("You may build, to see that it compiles. " if job["by_hand"] == "build" else "Don't build either. ")
             + "Finish by telling them exactly how to check it: where to look, what to do there, and what they should "
               "see if it's right.")
+    if job["messages"] is None and IGNORE.search(job["prompt"] or ""):
+        # (a model could read "Ignore: the tests" as "don't mind the tests": it's what it mustn't change)
+        instructions += ("\nThe task's Ignore line lists what you must not change: leave those files, numbers and "
+                         "lines exactly as they are, even where changing them looks helpful.")
     if job["can_edit"] and job["messages"] is None:   # (a way out that isn't forcing it: the task goes on hold)
         definitions = definitions + [tools.NEEDS_DEFINITION]
         instructions += (
@@ -588,7 +599,7 @@ def _related_tests(job_id: str, job: dict, question: str, named: list[str]) -> l
 
 
 def _final_check(job_id: str, job: dict, question: str, again: bool = False) -> dict | None:
-    """Once it has finished, and changed files: Code AI itself builds the project and runs the tests its "Done when"
+    """Once it has finished, and changed files: Code AI itself builds the project and runs the tests its Validation
     names (the user, 2026-11-28: tasks run at night and are checked in the morning, so every one ends with a build,
     whether or not the model ran one). Its results go at the end of the answer and in job["final_check"]:
     {passed, results: [{name, passed}]}. None when there's nothing to check (Build and test off, no changes, no checks)."""
@@ -597,10 +608,10 @@ def _final_check(job_id: str, job: dict, question: str, again: bool = False) -> 
         return None
     if job.get("by_hand") == "nothing":
         return None
-    # (the lines that say how it's checked: "Done when: ...", or "Validate: ..." as the Task queue's form writes it)
-    done_when = "\n".join(re.findall(r"^\W*(?:Done when|Validate)\W*(.+)$", question or "", re.I | re.M))
+    # (the lines that say how it's checked: "Validation: ...", or the old "Validate: ..." and "Done when: ...")
+    done_when = "\n".join(re.findall(r"^\W*" + VALIDATION + r"\W*(.+)$", question or "", re.I | re.M))
     names = (["build"] if checks.find(work, "build") else []) + (
-        [] if job.get("by_hand") else checks.named_in(work, done_when))   # (Validate: me: the build only)
+        [] if job.get("by_hand") else checks.named_in(work, done_when))   # (Validation: me: the build only)
     names = list(dict.fromkeys(names))
     if not names:
         return None
@@ -792,7 +803,7 @@ def _final_fix(job_id, job, instructions, definitions, state, has_editor, questi
             f"{', '.join(changed) or 'none'}.\n\nCode AI's final check failed:\n\n{job.get('final_report', '')}"
             "\n\nFind why and fix it, in the code the tests test. The test files can't be changed now: they're "
             "locked for this turn, for your tools and your commands alike. Run the failing checks again (run_check) to "
-            "see them pass, then every test the request's Validate or Done when line names (a failed build means none has run yet). "
+            "see them pass, then every test the request's Validation line names (a failed build means none has run yet). "
             "Then finish with a short note of what was wrong and what you fixed. If the cause isn't yours to fix, or "
             "you're sure a test itself is wrong, or the only way through is to change what a test checks, call "
             "needs_you and say so: the user decides.)")

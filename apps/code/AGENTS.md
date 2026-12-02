@@ -59,7 +59,7 @@ python3 start.py            # makes .venv, installs requirements, starts on port
     Documents, Downloads, Pictures, Movies, Music) can't be read outside the work folder; its `.git` can't be read or
     written; git never runs, by any path (a command mentioning git is refused before it starts); no internet; a
     time limit that ends everything it started. Keep these limits in the sandbox, not in the prompt.
-  - **After the work** (`server/jobs.py`): Code AI builds and runs the tests the task's Done when names, with up to
+  - **After the work** (`server/jobs.py`): Code AI builds and runs the tests the task's Validation line names, with up to
     `fix_turns` turns to fix what fails. What changed is read from Git by Code AI itself (`worktrees.changed`), so
     work done with a command counts too. `restore_file` lets the model put a file back as it was.
   - **Tests aren't bent to pass:** a fix turn can't change a test file (its tools refuse, and the sandbox refuses a

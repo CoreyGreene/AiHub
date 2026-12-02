@@ -173,7 +173,7 @@ def gone(work: str, name: str) -> str:
 
 
 def named_in(work: str, text: str) -> list[str]:
-    """The checks text names (a task's "Done when" line): "build" when it says build, then each test it names
+    """The checks text names (a task's Validation line): "build" when it says build, then each test it names
     (not one whose file is gone: see gone())."""
     out = []
     for c in for_folder(work):

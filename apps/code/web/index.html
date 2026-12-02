@@ -503,19 +503,15 @@
           <input id="task-part-title" class="text-input" type="text" placeholder="A short title, e.g. Make the buggy turn sharper" autocomplete="off">
         </label>
         <label class="field">
-          <span class="label">Size</span>
-          <select id="task-part-size" class="text-input">
-            <option value="small">Small: one or two files, a few lines</option>
-            <option value="medium">Medium: a few files, or a new piece of logic</option>
-            <option value="large">Large: many files, or a design to work out</option>
-          </select>
+          <span class="label">Goal</span>
+          <textarea id="task-part-goal" rows="6" placeholder="What should be different, in plain words. Say what's wrong, not how to fix it. Add anything it should know."></textarea>
         </label>
         <label class="field">
-          <span class="label">Goal</span>
-          <textarea id="task-part-goal" rows="6" placeholder="What should be different, in plain words. Say what's wrong, not how to fix it. Add anything it should know, or mustn't change."></textarea>
+          <span class="label">Ignore</span>
+          <textarea id="task-part-ignore" rows="2" placeholder="What it mustn't change, if anything: e.g. the other vehicles, and the tests"></textarea>
         </label>
         <div class="field">
-          <span class="label">Validate</span>
+          <span class="label">Validation</span>
           <select id="task-part-how" class="text-input">
             <option value="tests">It builds, and the checks I pick pass</option>
             <option value="build">It only has to build</option>

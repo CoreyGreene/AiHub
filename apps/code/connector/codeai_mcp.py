@@ -406,7 +406,10 @@ TOOLS = [
      "description": "Add a task to CodeAi's Task queue: a job for a local model on the user's Mac, done after the "
                     "tasks before it, each in its own conversation. Use it to hand off tedious, well-defined work "
                     "(small edits, renames, data or dialogue changes, writing tests) while you do the hard parts. "
-                    "Write the prompt as a complete brief: the goal, the files, the rules, and how to test it. A "
+                    "Write the prompt in the Task queue's form, one line each: Task: a short title; Goal: what "
+                    "should be different, in plain words; Ignore: what it mustn't change (leave the line out if "
+                    "nothing); Validation: how it's checked (e.g. \"the game builds, and yarnTest passes\": Code AI "
+                    "builds and runs the tests named there at the end; \"me\": the user checks it). A "
                     "task still going after limit_minutes stops, makes a numbered plan and does it step by step. "
                     "With a git repo as folder and worktree true, it works in a worktree on the Desktop "
                     "(~/Desktop/<folder name>-<name>) on its own branch, and nothing is committed: the user reviews "
@@ -414,7 +417,7 @@ TOOLS = [
                     "steps that build on each other); give unrelated tasks different names (or none) so each is its "
                     "own branch to review.",
      "inputSchema": {"type": "object", "required": ["prompt"], "properties": {
-         "prompt": {**S, "description": "The task, as a clear and complete brief."},
+         "prompt": {**S, "description": "The task, in the form: Task:, Goal:, Ignore:, Validation: (see above)."},
          "folder": {**S, "description": "Its work folder (it sees and changes only this one), e.g. "
                     "~/code/my-game. Empty = it can read all the allowed folders, and can't run commands."},
          "worktree": {"type": "boolean", "description": "Work in a git worktree of folder's repo (default false)."},
