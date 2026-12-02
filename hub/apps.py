@@ -8,6 +8,7 @@ Activity Monitor shows as "Memory".
 
 import ctypes
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -248,12 +249,10 @@ SMALL = 256 * 2**20  # a program under this is added to its tool's "pages and sm
 
 
 def _program_name(command: str, tool: str) -> str:
-    """What a big program of a tool's is called: its model (--model's last folder), else the tool."""
-    words = command.split()
-    for flag, value in zip(words, words[1:]):
-        if flag == "--model":
-            return value.rstrip("/").rsplit("/", 1)[-1]
-    return tool
+    """What a big program of a tool's is called: its model (--model's last folder), else the tool. (The path runs to
+    the next option: a folder with a space in it, /Volumes/Samsung 2TB/..., was named "Samsung".)"""
+    found = re.search(r"--model[ =](.+?)(?= --|$)", command)
+    return found.group(1).strip().rstrip("/").rsplit("/", 1)[-1] if found else tool
 
 
 def _parts(pids: list[int], programs: dict, tool: str) -> list[dict]:
