@@ -16,7 +16,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import asking, bulk, checks, history, jobs, memory, models, pipelines, saved, settings, tasks, tools, worktrees
+from . import asking, bulk, checks, history, jobs, memory, models, pipelines, saved, settings, tasks, tools, training, worktrees
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 # Changes on every server start: the page asks for app.css and main.js with it attached, so a restart always gets
@@ -239,6 +239,17 @@ async def history_delete(conv_id: str) -> dict:
     if not history.delete(conv_id):
         raise HTTPException(404, "That conversation is gone.")
     return {"deleted": True}
+
+
+@app.post("/api/history/{conv_id}/keep")
+async def history_keep(conv_id: str, body: dict | None = None) -> dict:
+    """Keep: moved out of History into the training folder, ready to train on (training.py). {note}: the user's word."""
+    if jobs.for_conversation(conv_id):
+        raise HTTPException(409, "It's still answering in this conversation. Stop it first.")
+    try:
+        return training.keep(conv_id, str((body or {}).get("note") or ""))
+    except training.KeepError as err:
+        raise HTTPException(400, str(err)) from err
 
 
 @app.post("/api/history/{conv_id}/undo/{index}")
