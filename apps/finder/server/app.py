@@ -17,16 +17,33 @@
     /                               the page (web/)
 """
 
+import threading
+import traceback
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import notes, projects, search, settings
+from . import embed, notes, projects, search, settings
 
 WEB = Path(__file__).resolve().parent.parent / "web"
-app = FastAPI()
+def _load_model() -> None:
+    """The embedding model loaded as Finder starts (the user, 2026-12-02), so the first search doesn't wait for it."""
+    try:
+        embed.embedder.vectors(["warm up"])
+    except Exception:
+        traceback.print_exc()
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    threading.Thread(target=_load_model, daemon=True).start()
+    yield
+
+
+app = FastAPI(lifespan=lifespan)
 
 
 class FolderBody(BaseModel):

@@ -6,6 +6,7 @@ queue, stop, and read past conversations.
 
 import json
 import subprocess
+from contextlib import asynccontextmanager
 import threading
 import time
 import traceback
@@ -23,7 +24,13 @@ WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 # fresh files, never old cached ones.
 STARTED = str(int(time.time()))
 
-app = FastAPI(title="CodeAi")
+@asynccontextmanager
+async def lifespan(_app):
+    threading.Thread(target=_hold_at_start, daemon=True).start()   # (keep_loaded: settings.json)
+    yield
+
+
+app = FastAPI(title="CodeAi", lifespan=lifespan)
 
 
 @app.middleware("http")
@@ -580,6 +587,31 @@ def warm(req: WarmRequest) -> dict:
     return {**answer, "state": "loading"}
 
 
+_room = {"at": 0.0}   # when the hub last asked for room (make-room)
+ROOM_WAIT = 5 * 60    # s: keep_loaded's model isn't loaded again this soon after (the other tool is loading its own)
+
+
+def _hold_at_start() -> None:
+    """settings' keep_loaded (the user, 2026-12-02: Gemma 26B ready as soon as Code AI starts): load that model now and
+    hold it, as Talk's warm-up holds its own (models.keep: not let go when the queue's idle; still let go when another
+    tool or a bigger model needs its room). Checked every minute: the hold renewed (unless something else holds
+    another model: Talk's own wins), and the model loaded again once it fits, while nothing's being answered and not
+    within ROOM_WAIT of the hub asking for room."""
+    model_id = str(settings.get().get("keep_loaded") or "")
+    if not model_id or settings.model(model_id) is None:
+        return
+    while True:
+        try:
+            if models.kept() in (None, model_id):
+                models.keep(model_id)
+                if (model_id not in models.loaded_ids() and not jobs.queue()["working"]
+                        and time.time() - _room["at"] > ROOM_WAIT and models.fits(model_id)):
+                    _warm(model_id)
+        except Exception:
+            traceback.print_exc()
+        time.sleep(60)
+
+
 class RoomRequest(BaseModel):
     bytes: int  # how much memory another tool needs freed
 
@@ -589,6 +621,7 @@ def make_room(req: RoomRequest) -> dict:
     """For the hub, when another tool is about to load a model that won't fit: let go of models no question is
     using, Talk's last. {"let_go": [names]}."""
     in_use = {j["model"] for j in jobs.listing() if j["status"] != "waiting"}
+    _room["at"] = time.time()
     return {"let_go": models.let_go(req.bytes, in_use)}
 
 
