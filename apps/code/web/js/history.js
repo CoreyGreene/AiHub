@@ -16,6 +16,16 @@ function when(seconds) {
   return new Date(seconds * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
+// Each run's ending, as its chip: [word, chip colour, what it means]. "Checks passed" is Code AI's build and tests,
+// not proof the change is right.
+const RESULT = {
+  passed: ["✓ Checks passed", "is-done", "Code AI's build and tests passed at the end (read the change to be sure it's right)"],
+  check_failed: ["✗ Checks failed", "is-failed", "Code AI's build or tests failed at the end"],
+  hold: ["Needs you", "is-hold", "On hold for you in the Task queue: it asked something, or changed what a test checks"],
+  failed: ["Failed", "is-failed", "It failed before it finished"],
+  stopped: ["Stopped", "is-stopped", "Stopped before it finished"],
+};
+
 function row(c, names) {
   const el = document.createElement("div");
   el.className = "history-row";
@@ -31,6 +41,16 @@ function row(c, names) {
   const questions = `${c.questions} question${c.questions === 1 ? "" : "s"}`;
   open.querySelector("span").textContent =
     `${c.task ? "Task queue · " : ""}${names[c.model] || c.model} · ${questions} · ${when(c.updated)}`;
+  if (c.result) {   // (how its last run ended: Code AI's checks, or on hold for you)
+    const [word, kind, about] = RESULT[c.result] || [];
+    if (word) {
+      const chip = document.createElement("span");
+      chip.className = `chip history-result ${kind}`;
+      chip.textContent = word;
+      chip.title = about;
+      open.append(chip);
+    }
+  }
   open.append(convIdEl(c.id));
   el.querySelector(".danger").addEventListener("click", () => askToDelete(el, c));
   el.querySelector(".keep").addEventListener("click", () => askToKeep(el, c));

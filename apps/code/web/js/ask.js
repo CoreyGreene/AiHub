@@ -842,7 +842,9 @@ export async function showAsk(parts = []) {
       }
     }
   }
-  if (convId === conversation) return;
+  // (Watch always loads it again: a carried-on task shares its conversation with the task before, so the same id
+  // can have a new turn running that the page doesn't show yet)
+  if (convId === conversation && !watching) return;
   following++;
   job = "";
   setBusy(false);
@@ -865,16 +867,33 @@ export async function showAsk(parts = []) {
   title.textContent = conv.title;
   clearSide();
   thread.innerHTML = "";
-  if (conv.task) thread.append(taskJsonEl(conv.task));
-  for (const m of conv.messages) {
-    if (m.role === "user") thread.append(questionEl(m.content, m.from, m.can_edit, m.folder, m.can_run, m.settings));
-    else {
-      const el = answerEl();
-      el.dataset.index = conv.messages.indexOf(m);
-      fillAnswer(el, m, false);
-      thread.append(el);
-    }
+  // Watch, with earlier turns (a carried-on task, the user, 2026-12-02): they're folded away at the top, so the turn
+  // being watched (the last question, and its answer) is what shows
+  const lastAsked = conv.messages.map((m) => m.role).lastIndexOf("user");
+  let into = thread;
+  if (watching && lastAsked > 0) {
+    const fold = document.createElement("details");
+    fold.className = "earlier-turns";
+    const turns = conv.messages.slice(0, lastAsked).filter((m) => m.role === "user").length;
+    fold.innerHTML = `<summary>Earlier turn${turns === 1 ? "" : "s"} (${turns}): what it was asked and did before</summary>`;
+    thread.append(fold);
+    into = fold;
   }
+  if (conv.task) into.append(taskJsonEl(conv.task));   // (a finished task's record: with the turns it came from)
+  let lastQuestionEl = null;
+  conv.messages.forEach((m, i) => {
+    const where = i < lastAsked ? into : thread;
+    if (m.role === "user") {
+      const q = questionEl(m.content, m.from, m.can_edit, m.folder, m.can_run, m.settings);
+      where.append(q);
+      if (i === lastAsked) lastQuestionEl = q;
+    } else {
+      const el = answerEl();
+      el.dataset.index = i;
+      fillAnswer(el, m, false);
+      where.append(el);
+    }
+  });
   // carrying a conversation on keeps its work folder (the one its last question had)
   const lastQuestion = [...conv.messages].reverse().find((m) => m.role === "user");
   if (lastQuestion && "folder" in lastQuestion) setWorkFolder(lastQuestion.folder);
@@ -883,6 +902,7 @@ export async function showAsk(parts = []) {
     thread.append(el);
     follow(conv.job, el);
   }
+  if (watching && lastAsked > 0) lastQuestionEl?.scrollIntoView({ block: "start" });
   if (models.some((m) => m.id === conv.model)) {
     modelSelect.value = conv.model;
     showNote();

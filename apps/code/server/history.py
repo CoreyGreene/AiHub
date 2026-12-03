@@ -83,6 +83,22 @@ def update_message(conv_id: str, index: int, **changes) -> dict:
         return conv["messages"][index]
 
 
+def result(conv: dict) -> str:
+    """How its last run ended, for the History list (the user, 2026-12-03): "hold" (the Task queue put it on hold for
+    them), "failed", "stopped", "passed" or "check_failed" (Code AI's own build and tests at the end), else "" (an
+    answer with no final check, or none yet). Passed is the checks only, not that the change is right."""
+    answers = [m for m in conv.get("messages", []) if m["role"] == "assistant"]
+    if not answers:
+        return ""
+    last, task = answers[-1], (conv.get("task") or {}).get("result") or {}
+    if task.get("state") == "hold":
+        return "hold"
+    if last.get("status") in ("failed", "stopped"):
+        return last["status"]
+    check = last.get("final_check")
+    return "" if not check else "passed" if check.get("passed") else "check_failed"
+
+
 def listing() -> list[dict]:
     """Every conversation, newest first, without the messages."""
     out = []
@@ -97,6 +113,7 @@ def listing() -> list[dict]:
                 "created": conv["created"], "updated": conv["updated"],
                 "questions": sum(1 for m in conv["messages"] if m["role"] == "user"),
                 "task": bool(conv.get("task")),
+                "result": result(conv),
             })
     return sorted(out, key=lambda c: c["updated"], reverse=True)
 

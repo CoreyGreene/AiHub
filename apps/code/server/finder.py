@@ -41,6 +41,15 @@ def _git(folder: str, *args: str) -> str:
     return p.stdout.strip() if p.returncode == 0 else ""
 
 
+# What went wrong with the index, by work folder, for the task to say (the user, 2026-12-02: a broken index must be
+# told, not quietly never used). "" or none: it worked, or the folder has no index (that's normal: nothing to say).
+_problems: dict[str, str] = {}
+
+
+def problem_for(work_folder: str) -> str:
+    return _problems.get(work_folder, "")
+
+
 def project_for(work_folder: str) -> dict | None:
     """The Finder project indexing this work folder's repo: {name, output, top, inside}, or None."""
     if not work_folder:
@@ -49,12 +58,28 @@ def project_for(work_folder: str) -> dict | None:
     common = _git(work_folder, "rev-parse", "--path-format=absolute", "--git-common-dir")
     main = Path(common).parent if common.endswith("/.git") else Path(top)   # (a worktree: its main repo)
     output = ROOT / main.name
+    file = output / "finder.json"
+    if not file.exists():
+        return None   # (no index for this repo: nothing wrong)
+    # (a hand-edited or half-saved file, 2026-12-02, failed two tasks before they began: now the task goes on
+    # without the head start, and says so)
     try:
-        name = json.loads((output / "finder.json").read_text()).get("name")
-    except (OSError, ValueError):
+        marker = json.loads(file.read_text())
+    except OSError as err:
+        _problems[work_folder] = f"Finder's index file {file} can't be read ({err})."
         return None
-    if not name or not (output / "index.sqlite").exists():
+    except ValueError as err:
+        _problems[work_folder] = f"Finder's index file {file} isn't valid JSON ({err})."
         return None
+    name = marker.get("name") if isinstance(marker, dict) else None
+    if not name:
+        _problems[work_folder] = (f"Finder's index file {file} should be one object with a \"name\", but it's "
+                                  + ("one without a name." if isinstance(marker, dict) else f"a {type(marker).__name__}."))
+        return None
+    if not (output / "index.sqlite").exists():
+        _problems[work_folder] = f"Finder's index for {name} has no index.sqlite in {output}: build it in Finder AI."
+        return None
+    _problems.pop(work_folder, None)
     inside = os.path.relpath(work_folder, top)
     return {"name": name, "output": str(output), "top": top, "inside": "" if inside == "." else inside}
 
@@ -88,10 +113,13 @@ def search(work_folder: str, question: str, limit: int = 8) -> list[dict] | None
             break
         except urllib.error.HTTPError as err:
             if err.code != 503 or attempt == 2:
+                _problems[work_folder] = f"Finder AI's search for {project['name']} failed ({err.code} {err.reason})."
                 return None
             _start_finder()   # (the hub has Finder AI stopped)
-        except (urllib.error.URLError, OSError, ValueError):
+        except (urllib.error.URLError, OSError, ValueError) as err:
+            _problems[work_folder] = f"Finder AI didn't answer a search for {project['name']} ({err})."
             return None
+    _problems.pop(work_folder, None)
     out = []
     for f in found.get("results", []) if isinstance(found, dict) else found:
         path = f["path"]

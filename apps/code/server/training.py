@@ -16,11 +16,10 @@ to look at, but it isn't something to train on. Then it's taken out of History.
 
 import json
 import re
-import subprocess
 import time
 from pathlib import Path
 
-from . import history, settings
+from . import history, settings, worktrees
 
 SYSTEM = ("You are a coding assistant working in a software project. You're given a task and the files it needs, as "
           "they are now. Make the change the task asks for, and only that: answer with the change as a unified diff, "
@@ -44,37 +43,6 @@ def _folder() -> Path:
     return path
 
 
-def _git(top: str, *args: str) -> str:
-    p = subprocess.run(["git", "-C", top, *args], capture_output=True, text=True, errors="replace", timeout=120)
-    return p.stdout if p.returncode == 0 else ""
-
-
-def _change(work: str) -> tuple[str, dict]:
-    """The work folder's repo's change against its last commit: (a diff of every changed, new or deleted file,
-    {path: the file as it was before, "" for a new one})."""
-    top = _git(work, "rev-parse", "--show-toplevel").strip()
-    if not top:
-        return "", {}
-    parts = _git(top, "status", "--porcelain", "-z", "--untracked-files=all").split("\0")
-    diff, before, i = _git(top, "diff", "HEAD", "--no-color"), {}, 0
-    while i < len(parts):
-        entry = parts[i]
-        i += 1
-        if len(entry) < 4:
-            continue
-        name = entry[3:]
-        if entry[0] in "RC" or entry[1] in "RC":
-            i += 1
-        if entry[:2] == "??":   # (a new file: git diff HEAD leaves it out)
-            p = subprocess.run(["git", "-C", top, "diff", "--no-index", "--no-color", "/dev/null", name],
-                               capture_output=True, text=True, errors="replace", timeout=120)
-            diff += p.stdout
-            before[name] = ""
-        else:
-            before[name] = _git(top, "show", f"HEAD:{name}")
-    return diff, before
-
-
 def _answer(conv: dict) -> dict:
     return next((m for m in reversed(conv["messages"]) if m["role"] == "assistant"), {})
 
@@ -94,7 +62,7 @@ def keep(conv_id: str, note: str = "") -> dict:
         raise KeepError("It has no answer yet, so there's nothing to keep.")
     tree = (asked.get("settings") or {}).get("worktree") or {}
     work = tree.get("path") or asked.get("folder") or ""
-    diff, before = _change(work) if work and Path(work).is_dir() else ("", {})
+    diff, before = worktrees.uncommitted(work) if work and Path(work).is_dir() else ("", {})
     base = _folder()
     title = re.sub(r"[^a-z0-9]+", "-", conv["title"].lower()).strip("-")[:48] or "conversation"
     name = f"{time.strftime('%Y-%m-%d-%H%M', time.localtime(conv['created']))}-{title}-{conv['model']}"

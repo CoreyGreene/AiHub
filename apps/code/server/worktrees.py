@@ -156,6 +156,33 @@ def committed(folder: str, name: str) -> str | None:
     return p.stdout if p.returncode == 0 else None
 
 
+def uncommitted(folder: str) -> tuple[str, dict]:
+    """What's different in this folder's repo from its last commit, as a diff (changed, new and deleted files), and
+    {path: the file as it was at the last commit, "" for a new one}. ("", {}) when it isn't in a git repo."""
+    try:
+        top = _git(Path(folder), "rev-parse", "--show-toplevel")
+    except (WorktreeError, OSError, subprocess.SubprocessError):
+        return "", {}
+    run = lambda *a: subprocess.run(["git", "-C", top, *a], capture_output=True, text=True, errors="replace",
+                                    timeout=120).stdout
+    parts = run("status", "--porcelain", "-z", "--untracked-files=all").split("\0")
+    diff, before, i = run("diff", "HEAD", "--no-color"), {}, 0
+    while i < len(parts):
+        entry = parts[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        name = entry[3:]
+        if entry[0] in "RC" or entry[1] in "RC":
+            i += 1
+        if entry[:2] == "??":   # (a new file: git diff HEAD leaves it out)
+            diff += run("diff", "--no-index", "--no-color", "/dev/null", name)
+            before[name] = ""
+        else:
+            before[name] = run("show", f"HEAD:{name}")
+    return diff, before
+
+
 # ---------- a new worktree's build, started at once in the background ----------
 # A fresh worktree has no build folder, and building a game from nothing takes minutes. So when Code AI makes one
 # (of a CMake project), it starts configuring and building it right away, while the model is still reading; a build the

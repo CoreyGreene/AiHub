@@ -237,6 +237,8 @@ def _task_line(n: int, t: dict) -> str:
     line += f"\n   {t.get('model') or 'default model'}, {takes}, {where}"
     if t.get("worktree") and not t.get("worktree_made"):
         line += f" -> worktree \"{t.get('worktree_name', '')}\" when it starts"
+    if t.get("continues"):
+        line += "\n   carries on from an earlier task (its conversation and changes)"
     if t.get("resume"):
         line += f"\n   picked up from earlier research: story {t['resume']['start_at']} of {len(t['resume']['stories'])}"
     live = t.get("live") or {}
@@ -259,7 +261,25 @@ def task_add(prompt: str, folder: str = "", worktree: bool = False, name: str = 
              limit_minutes: float = 20, can_change_files: bool = True, can_run: bool = True, start: bool = False,
              plan_first: bool = False, build_check: bool = True, plan_minutes: float = 8,
              research_model: str = "", one_conversation: bool = False, research_thinking: str = "",
-             story_minutes: float = 0) -> str:
+             story_minutes: float = 0, continue_task: str = "") -> str:
+    if continue_task:
+        # (carry on from a finished task: its conversation, in its folder as it is, with its settings unless given)
+        earlier = next((t for t in api("GET", "/api/tasks")["tasks"] if t["id"] == continue_task), None)
+        if earlier is None or not earlier.get("conversation"):
+            return f"There's no finished task {continue_task} to carry on from (codeai_tasks lists them)."
+        made = earlier.get("worktree_made") or {}
+        body = {"prompt": prompt, "continues": earlier["conversation"], "folder": made.get("path") or earlier["folder"],
+                "worktree": False, "model": model or earlier["model"], "thinking": thinking or earlier["thinking"],
+                "limit_minutes": limit_minutes if limit_minutes != 20 else earlier["limit_minutes"],
+                "build_check": bool(build_check), "can_edit": bool(can_change_files), "can_run": bool(can_run),
+                "plan_first": bool(plan_first), "plan_minutes": plan_minutes}
+        t = api("POST", "/api/tasks", body)
+        out = (f"Added task {t['id']}: it carries on from task {continue_task} in {t['folder']}, on top of its changes, "
+               "with its conversation.")
+        if start:
+            api("POST", "/api/tasks-go")
+            return out + " The queue is working through its tasks."
+        return out + " It waits there until the queue is started (codeai_tasks_go, or Go on the page)."
     body = {"story_minutes": story_minutes, "prompt": prompt, "folder": str(Path(folder).expanduser()) if folder else "", "worktree": bool(worktree),
             "worktree_name": name, "plan_first": bool(plan_first), "build_check": bool(build_check),
             "plan_minutes": plan_minutes, "research_model": research_model,
@@ -418,6 +438,11 @@ TOOLS = [
                     "own branch to review.",
      "inputSchema": {"type": "object", "required": ["prompt"], "properties": {
          "prompt": {**S, "description": "The task, in the form: Task:, Goal:, Ignore:, Validation: (see above)."},
+         "continue_task": {**S, "description": "A finished task's id (codeai_tasks) to carry on from: this task is the "
+                           "next turn of its conversation, in its folder (its worktree) as it is, on top of its "
+                           "changes, and the model is shown its earlier questions, answers and the changes so far. "
+                           "Write only the new requirements. folder, worktree and name are then ignored; model, "
+                           "thinking and limit_minutes default to the earlier task's."},
          "folder": {**S, "description": "Its work folder (it sees and changes only this one), e.g. "
                     "~/code/my-game. Empty = it can read all the allowed folders, and can't run commands."},
          "worktree": {"type": "boolean", "description": "Work in a git worktree of folder's repo (default false)."},

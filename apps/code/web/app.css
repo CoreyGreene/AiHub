@@ -760,6 +760,10 @@ button.task-main { cursor: pointer; }
   cursor: pointer; user-select: all; word-break: break-all; }
 .conv-id:hover { color: var(--text); }
 .history-open .conv-id, .task-main .conv-id { display: block; margin: 2px 0 0; }
+.history-result { display: inline-block; margin: 6px 0 2px; }
+@media (max-width: 560px) {   /* (a phone: History's long IDs take room and aren't needed there: the computer shows them) */
+  .history-open .conv-id { display: none; }
+}
 .question .asked-settings { margin-top: 6px; font-size: 0.75rem; }
 .question .asked-settings pre { margin: 6px 0 0; white-space: pre-wrap; font: 0.72rem/1.4 ui-monospace, Menlo, monospace; }
 .loop-checks-list { margin: 6px 0 0; padding-left: 20px; font-size: 0.85rem; }
@@ -835,6 +839,13 @@ button.task-main { cursor: pointer; }
 #thread-side .story-nav-item:hover { border-color: var(--line); }
 #thread-side .story-nav-item.is-picked { border-color: var(--accent); }
 .story-layout.is-on.nav-out { grid-template-columns: minmax(0, 1fr); }
+
+/* Watch, a carried-on task: its earlier turns folded away */
+.earlier-turns { margin-bottom: 12px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; }
+.earlier-turns > summary { cursor: pointer; color: var(--muted); min-height: 32px; display: flex; align-items: center; }
+
+/* Continue: the note in place of the work folder and worktree */
+.carry-note { margin: 4px 0 0; padding: 10px 12px; border: 1px solid var(--accent); border-radius: 10px; background: var(--note-bg); font-size: 0.9rem; }
 
 /* The Add a task dialog's Validate part: the checks picked, and the ones found */
 .check-picks { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }

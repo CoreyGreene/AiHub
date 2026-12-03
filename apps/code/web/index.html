@@ -539,12 +539,13 @@
       <p class="field"><button id="task-parts-switch" type="button" class="button small-button">Write it as plain text</button></p>
       <div class="field">
         <span class="label">Work folder</span>
-        <div class="picked-row">
+        <p id="task-carry-note" class="carry-note" hidden></p>
+        <div class="picked-row" id="task-folder-row">
           <span id="task-folder-shown" class="picked-path muted">All your folders</span>
           <button id="task-folder-choose" type="button" class="button small-button">Choose folder</button>
           <button id="task-folder-clear" type="button" class="button small-button" hidden>Clear</button>
         </div>
-        <label class="switch-row worktree-switch">
+        <label class="switch-row worktree-switch" id="task-worktree-row">
           <span>
             <strong>Work in a new worktree</strong>
             <span class="muted small">On the Desktop, on its own branch: made when the task starts, or used as it is if it's already there.</span>

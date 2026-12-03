@@ -23,7 +23,7 @@ from . import asking, history, jobs, settings, worktrees
 FIELDS = {"prompt": "", "model": "", "thinking": "", "limit_minutes": 20, "folder": "", "worktree": False,
           "worktree_name": "", "can_edit": True, "can_run": True, "plan_first": False, "build_check": True,
           "plan_minutes": 8, "research_model": "", "one_conversation": False,
-          "research_thinking": "", "story_minutes": 0}
+          "research_thinking": "", "story_minutes": 0, "continues": ""}
 DEFAULT_THINKING = "medium"   # the user, 2026-11-28: tasks run unattended, so thinking has a budget unless one says
 EDITABLE = ("queued", "stopped", "failed", "hold")
 
@@ -84,6 +84,14 @@ def _clean(data: dict) -> dict:
     out["worktree_name"] = worktrees.slug(out["worktree_name"], words=8) if out["worktree"] else ""
     if out["worktree"] and not out["folder"]:
         raise TaskError("Pick a work folder for the worktree to be made from.")
+    if out["continues"]:
+        # (Continue, the user, 2026-12-02: the next turn of an earlier task's conversation, in its folder as it is, on
+        # top of its changes: never a new worktree)
+        if history.get(out["continues"]) is None:
+            raise TaskError("The task it carries on from is gone from History, so it can't carry on.")
+        if not out["folder"]:
+            raise TaskError("The task it carries on from had no work folder.")
+        out.update(worktree=False, worktree_name="", research_model="", one_conversation=False, research_thinking="")
     return out
 
 
@@ -331,6 +339,7 @@ def _run():
         try:
             started = asking.start(task["prompt"], task["model"], task["thinking"], task["can_edit"], task["folder"],
                                    task["can_run"], task["limit_minutes"], task["worktree"],
+                                   conversation=task.get("continues", ""),
                                    worktree_name=task.get("worktree_name", ""), plan_first=task.get("plan_first", False),
                                    build_check=task.get("build_check", True),
                                    plan_minutes=task.get("plan_minutes", 8),

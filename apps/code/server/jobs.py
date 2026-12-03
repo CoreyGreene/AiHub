@@ -319,6 +319,20 @@ def _answer(job_id: str, job: dict):
             "from them are kept (what you thought, the steps you took, what you changed, the settings), and "
             "read_notes reads them. When you're asked about an earlier answer, or need what you found then, read "
             "your notes before you answer.")
+        work_now = job.get("work_folder", "")
+        if work_now and job["can_edit"]:
+            # (a task carried on, the user, 2026-12-02: the earlier turns' change is the starting point; a follow-up
+            # sees the change itself, not only what it said it changed)
+            diff, before = worktrees.uncommitted(work_now)
+            if diff:
+                if len(diff) > CARRY_DIFF:
+                    diff = (f"(It's {len(diff):,} characters, too long to show: the files changed are "
+                            + ", ".join(before) + ". Read the ones you need.)")
+                instructions += (
+                    "\n\nThis request carries on from the earlier turns, in the same folder. Their changes are still "
+                    "there, not committed: they're the starting point. Make what the newest request asks on top of "
+                    "them, and don't undo or redo earlier work unless it says to. The changes so far, against the last "
+                    "commit:\n\n```diff\n" + diff + "\n```")
         messages[0]["content"] = instructions
     work = job.get("work_folder", "")
     job["tree_began"] = _tree(job)   # (what already differed from the last commit: a reused worktree's earlier work)
@@ -332,6 +346,14 @@ def _answer(job_id: str, job: dict):
                 job["steps"].append({"tool": "finder", "arguments": {"question": question[:200]},
                                      "summary": f"{start.count(chr(10) + '- ')} files that look related", "ok": True})
         definitions = definitions + [finder.DEFINITION]
+    trouble = finder.problem_for(work) if work else ""
+    if trouble:   # (an index that's there but couldn't be used: said in its steps, its answer and its row)
+        with _lock:
+            job["finder_problem"] = trouble
+            job["steps"].append({"tool": "finder", "arguments": {}, "ok": False,
+                                 "summary": "Finder's index not used: " + trouble})
+        _say(job_id, f"> ⚠ **Finder's index wasn't used:** {trouble} The task went on without it: fix it so "
+                     "the next tasks get their head start.\n\n")
     _update(job_id, status="thinking")
     _update(job_id, began=time.time())
     state = {"started": time.time(), "count": 0, "writing": 0.0, "thought": 0,
@@ -472,6 +494,9 @@ def _answer(job_id: str, job: dict):
             job["hold"] = hold
         _update(job_id, message=hold)
         _say(job_id, "\n\n---\n**On hold for you.** " + hold + " Its work is kept in the folder as it is.")
+    if job.get("finder_problem"):   # (on its row in the Task queue too, after whatever else it says)
+        _update(job_id, message=((job.get("message") or "").rstrip(" .") + ". " if job.get("message") else "")
+                + "Finder's index wasn't used: " + job["finder_problem"])
     _update(job_id, status="done")
     _save_answer(job, "done")
 
@@ -678,6 +703,7 @@ def _touched(job: dict) -> list[str]:
     return sorted(out)
 
 
+CARRY_DIFF = 30_000   # characters of the earlier turns' change shown to a follow-up, at most (else: its files' names)
 TEST_FILE = tools.TEST_FILE
 ASSERTION = re.compile(r"\b\w*(assert|expect|check|require|verify|should)\w*\s*\(", re.I)
 NUMBER = re.compile(r"(?<![\w.])-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?[fFuUlL]*\b")

@@ -139,7 +139,7 @@ function row(t, index, count) {
   const where = t.worktree_made ? `${tilde(t.worktree_made.path)} (new worktree)`
     : t.folder ? tilde(t.folder) + (t.worktree ? ` → worktree "${t.worktree_name}"` : "") : "all your folders";
   const time = t.research_model || t.resume ? `${t.story_minutes} min a story` : `${t.limit_minutes} min`;
-  meta.textContent = `${modelName(t.model)} · ${time} · ${where}`;
+  meta.textContent = `${modelName(t.model)} · ${time} · ${t.continues ? `${tilde(t.folder)} (carries on)` : where}`;
   main.append(title, meta);
   if (t.resume && t.state !== "done") {   // (picked up: its earlier research's stories, from one of them on)
     const picked = document.createElement("span");
@@ -210,6 +210,10 @@ function row(t, index, count) {
   }
   if (["done", "failed", "stopped", "hold"].includes(t.state) && t.conversation && (t.research_model || t.resume)) {
     actions.append(button("Pick up", () => openPickup(t), "Carry on from its research: no new research, from the story you pick"));
+  }
+  if (["done", "failed", "stopped", "hold"].includes(t.state) && t.conversation && (t.worktree_made?.path || t.folder)) {
+    actions.append(button("Continue", () => openDialog(null, t),
+      "A new task on top of this one's work: the same folder, its changes and its conversation"));
   }
   if (["done", "failed", "stopped", "hold"].includes(t.state) && t.conversation) {
     actions.append(button("Run again", async () => {
@@ -548,11 +552,34 @@ $("task-parts-switch").addEventListener("click", () => {
   showParts(toParts);
 });
 
-async function openDialog(task) {
+// Continue (the user, 2026-12-02): a new task that carries on a finished one: the next turn of its conversation, in its
+// folder as it is (its changes the starting point), with its settings; only the new requirements are written.
+let carrying = null;   // {conversation, folder, title} while the dialog is for such a task
+
+function showCarry() {
+  const on = !!carrying;
+  $("task-carry-note").hidden = !on;
+  $("task-folder-row").hidden = on;
+  $("task-worktree-row").hidden = on;
+  if (on) {
+    $("task-worktree").checked = false;
+    showWorktree();
+    $("task-carry-note").textContent = `Carries on from “${carrying.title}” in ${tilde(carrying.folder)}: on top of its ` +
+      "changes, with its conversation (it sees what it was asked, what it answered and the changes so far). " +
+      "Write only what's new.";
+  }
+}
+
+async function openDialog(task, from = null) {
   if (!models.length) await loadModels();
   editing = task;
   formError("");
-  $("task-dialog-title").textContent = task ? "Change this task" : "Add a task";
+  const earlier = from || null;
+  carrying = task?.continues ? { conversation: task.continues, folder: task.folder, title: "an earlier task" }
+    : earlier ? { conversation: earlier.conversation, folder: earlier.worktree_made?.path || earlier.folder,
+                  title: (splitPrompt(earlier.prompt)?.task || earlier.prompt.split("\n")[0]).slice(0, 80) }
+    : null;
+  $("task-dialog-title").textContent = task ? "Change this task" : earlier ? "Continue this task" : "Add a task";
   $("task-save").textContent = task ? "Save" : "Add";
   $("task-edit-note").hidden = !(task && task.state === "done");
   $("task-remove").hidden = !task;
@@ -561,7 +588,12 @@ async function openDialog(task) {
     model: localStorage.getItem("codeai-model") || "", limit_minutes: Number(localStorage.getItem("codeai-limit-minutes")) || 20,
     folder: localStorage.getItem("codeai-work-folder") || "", worktree: true, can_edit: true, can_run: true,
   };
-  const t = task || { ...last, prompt: "" };
+  // (carried on: its Ignore and Validation lines to start from; the Task and Goal are the new part)
+  const was = earlier ? splitPrompt(earlier.prompt) || {} : {};
+  const keep = [["Ignore", was.ignore || was.ignore2], ["Validation", was.validate || was.validate2 || was.done]]
+    .filter(([, v]) => v).map(([k, v]) => `\n${k}: ${v}`).join("");
+  const seeded = `Task: \nGoal: ${keep}`;   // (empty Task and Goal: so it opens in its boxes)
+  const t = task || (earlier ? { ...earlier, prompt: seeded, plan_first: false, research_model: "" } : { ...last, prompt: "" });
   const select = $("task-model");
   select.value = models.some((m) => m.id === t.model) ? t.model : select.dataset.default;
   showThinking(task ? t.thinking : "medium");   // (a new task: Medium thinking, the user's default for tasks)
@@ -583,7 +615,8 @@ async function openDialog(task) {
   fillResearchThinking($("task-research-thinking"), models, $("task-research-model").value, task ? t.research_thinking : "");
   showTaskSplit();
   $("task-can-run").checked = t.can_run !== false;
-  setFolder(t.folder || "");
+  setFolder(carrying ? carrying.folder : t.folder || "");
+  showCarry();
   $("task-dialog").showModal();
   if (!task) $("task-part-title").focus();
 }
@@ -591,6 +624,7 @@ async function openDialog(task) {
 function closeDialog() {
   $("task-dialog").close();
   editing = null;
+  carrying = null;
 }
 $("task-cancel").addEventListener("click", closeDialog);
 
@@ -608,7 +642,9 @@ $("task-form").addEventListener("submit", async (event) => {
     research_thinking: $("task-split").checked ? $("task-research-thinking").value : "",
     one_conversation: $("task-split").checked && $("task-one-conversation").checked,
     can_run: $("task-can-run").checked && !!folder,
+    continues: carrying?.conversation || "",
   };
+  if (carrying) Object.assign(body, { worktree: false, worktree_name: "", research_model: "", research_thinking: "" });
   if (!body.prompt) return formError("Write the task first.");
   if (body.worktree && !worktreeOk) return formError(folder ? "That folder can't have a worktree." : "Pick a work folder for the worktree.");
   try {
@@ -617,8 +653,8 @@ $("task-form").addEventListener("submit", async (event) => {
   } catch (err) {
     return formError(err.message);
   }
-  const { prompt, worktree_name, ...settings } = body;
-  localStorage.setItem("codeai-task-last", JSON.stringify(settings));
+  const { prompt, worktree_name, continues, ...settings } = body;
+  if (!carrying) localStorage.setItem("codeai-task-last", JSON.stringify(settings));   // (a carried-on one's are its own)
   if (body.worktree) localStorage.setItem("codeai-task-last-name", worktree_name);   // (what was entered: blank too)
   closeDialog();
   await refresh();
