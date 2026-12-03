@@ -10,6 +10,9 @@
   "_model_port": "The model runs in its own program (mlx_lm's server) on this port, on this computer only.",
   "model_port": 8201,
 
+  "_omlx_dir": "A model whose \"server\" is \"omlx\" runs in oMLX (the app from github.com/jundot/omlx): its folder of links and its SSD cache go here (a big disk). omlx_command: its command line program (the app's omlx-cli). Set in settings.local.json.",
+  "omlx_dir": "",
+  "omlx_command": "",
   "_keep_loaded": "A model (its id) loaded as soon as CodeAi starts and kept loaded: not let go when the queue's idle, but still let go when another tool or a bigger model needs the room, and loaded again once it fits (a few minutes after). Set in settings.local.json; empty: none.",
   "keep_loaded": "",
   "_unload_after_minutes": "Let go of the model when nothing has been asked for this long, so its memory is free. The next question then waits while it loads (20-60 seconds). 0 = as soon as the queue is empty.",

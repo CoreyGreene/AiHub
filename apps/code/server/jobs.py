@@ -1817,12 +1817,13 @@ def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline, ca
             now = time.time()
             first = first or now
             latest = now
-            state["count"] += 1
+            n = models.piece_tokens(m, piece)   # (oMLX sends several tokens a piece)
+            state["count"] += n
             with _lock:
                 if kind == "thinking":
                     job["thinking"] += piece
                     thought += piece
-                    state["thought"] += 1
+                    state["thought"] += n
                     _watch_loop(loop, lines, piece)
                 else:
                     said += piece

@@ -229,7 +229,10 @@ def _start(model_id: str, m: dict, on_stage) -> None:
         taken = {srv["port"] for srv in _servers.values()}
     # (a third port for the loop check's second opinion, beside the working model and Talk's)
     port = next(p for p in range(s["model_port"], s["model_port"] + 3) if p not in taken)
-    if _vlm(m):   # (a model only mlx-vlm runs, e.g. Qwen3.8 Flash Next: its own server, in the Python m["python"] names)
+    if _omlx(m):   # (oMLX, the user, 2026-12-03: the same model by another server, much quicker in the hand test)
+        command, name = _omlx_command(m, port, s)
+        env = {**env, "HF_HUB_OFFLINE": "1"}
+    elif _vlm(m):   # (a model only mlx-vlm runs, e.g. Qwen3.8 Flash Next: its own server, in the Python m["python"] names)
         python = str(Path(m.get("python", "")).expanduser())
         if not m.get("python") or not Path(python).exists():
             raise ModelError(f"{m['name']} needs mlx-vlm: set its \"python\" (a Python with mlx-vlm) in settings.")
@@ -246,15 +249,16 @@ def _start(model_id: str, m: dict, on_stage) -> None:
     proc = subprocess.Popen(command, cwd=settings.ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
     with _lock:
         _servers[model_id] = {"proc": proc, "port": port, "state": "loading", "used": time.time(), "busy": 0,
-                              "model": m["path"] if _vlm(m) else ""}
+                              "model": name if _omlx(m) else m["path"] if _vlm(m) else ""}
     for _ in range(900):
         if proc.poll() is not None:
             _stop(model_id)
             raise ModelError(f"{m['name']} stopped while loading (see logs/model.log).")
         try:
             urllib.request.urlopen(_url("/v1/models", model_id), timeout=2)
-            if _vlm(m):   # (mlx-vlm answers that before its model has loaded: 503 to a question until it has)
-                probe = {"model": m["path"], "messages": [{"role": "user", "content": "hi"}], "max_tokens": 1}
+            if _vlm(m) or _omlx(m):   # (they answer that before the model has loaded: a question loads it)
+                probe = {"model": name if _omlx(m) else m["path"], "messages": [{"role": "user", "content": "hi"}],
+                         "max_tokens": 1}
                 urllib.request.urlopen(urllib.request.Request(_url("/v1/chat/completions", model_id),
                                        json.dumps(probe).encode(), {"Content-Type": "application/json"}), timeout=600)
             with _lock:
@@ -270,7 +274,47 @@ def _vlm(m: dict) -> bool:
     return m.get("server") == "mlx_vlm"
 
 
-vlm = _vlm
+def _omlx(m: dict) -> bool:
+    return m.get("server") == "omlx"
+
+
+def _omlx_command(m: dict, port: int, s: dict) -> tuple[list[str], str]:
+    """oMLX's server for this one model: a folder of its own (omlx_dir/models/<id>) holding just a link to the model's
+    folder, so it finds no other; its SSD cache in omlx_dir/cache; on Code AI's port, never 8000 (the hub's); no web
+    pages; and its own memory guard off (Code AI and the hub decide what stays loaded). (The command line, the model's
+    name in its questions.)"""
+    base = Path(str(s.get("omlx_dir") or "~/.omlx/codeai")).expanduser()
+    folder = base / "models" / m["id"]
+    folder.mkdir(parents=True, exist_ok=True)
+    name = Path(m["path"]).name
+    link = folder / name
+    if link.is_symlink() and os.readlink(link) != m["path"]:
+        link.unlink()
+    if not link.exists():
+        link.symlink_to(m["path"])
+    (base / "cache").mkdir(parents=True, exist_ok=True)
+    program = str(Path(m.get("command") or s.get("omlx_command") or OMLX).expanduser())
+    if not Path(program).exists():
+        raise ModelError(f"{m['name']} needs oMLX: {program} isn't there (the app, from github.com/jundot/omlx).")
+    return ([program, "serve", "--model-dir", str(folder), "--host", "127.0.0.1", "--port", str(port), "--headless",
+             "--paged-ssd-cache-dir", str(base / "cache"), "--memory-guard", "off", *m.get("server_args", [])], name)
+
+
+OMLX = "/Applications/oMLX.app/Contents/MacOS/omlx-cli"
+CHARS_A_TOKEN = 4.0   # (Qwen3.8 in oMLX, 2026-12-03: 4,900 characters of thinking and answer were 1,211 tokens)
+
+
+def piece_tokens(m: dict, text: str) -> int:
+    """How many tokens a piece of the stream holds. mlx_lm and mlx-vlm send one token a piece; oMLX sends several at
+    once (2026-12-03: 499 pieces for about 3,850 tokens, so the speed showed 8 a second for its 78, and thinking budgets
+    let it think 8 times as long): counted by its length."""
+    return max(1, round(len(text) / CHARS_A_TOKEN)) if _omlx(m) else 1
+
+
+def vlm(m: dict) -> bool:
+    """A server that keeps what it has read of a conversation and takes a turn's thinking back with it (mlx-vlm, oMLX):
+    jobs.py keeps their tools listed, gives Qwen its earlier thinking, and the loop penalty, for these."""
+    return _vlm(m) or _omlx(m)
 
 
 SAMPLING_KEYS = ("temperature", "top_p", "top_k", "min_p", "repetition_penalty", "presence_penalty")
