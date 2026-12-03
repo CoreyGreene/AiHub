@@ -8,7 +8,7 @@
   const here = location.pathname.split("/")[1] || ""; // the tool this page belongs to ("" = tiles)
   const css = document.createElement("style");
   css.textContent = `
-    #aihub-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px;
+    #aihub-bar { position: relative; z-index: 1000; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px;
       margin: 0 0 4px; padding: 8px 0; border-bottom: 1px solid #34343f;
       font: 14px/1.3 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: #ececf1; }
     #aihub-bar a.aihub-home { color: #ececf1; text-decoration: none; font-weight: 700;
@@ -18,8 +18,11 @@
       cursor: pointer; white-space: nowrap; }
     #aihub-mem[aria-expanded="true"] { border-color: #7c6cff; }
     .aihub-starting { color: #f5b942; }
-    #aihub-list { flex-basis: 100%; display: grid; gap: 2px; padding: 8px 12px; border: 1px solid #34343f;
-      border-radius: 12px; background: #20202a; max-height: 70vh; overflow-y: auto; }
+    /* over the page, under its button: opening it moves nothing */
+    #aihub-list { position: absolute; top: calc(100% - 4px); right: 0; width: min(460px, 100%); box-sizing: border-box;
+      display: grid; gap: 2px; padding: 8px 12px; border: 1px solid #4a4a58; border-radius: 12px; background: #20202a;
+      box-shadow: 0 12px 40px rgba(0, 0, 0, 0.6); max-height: min(70vh, 640px); overflow-y: auto;
+      overscroll-behavior: contain; }
     #aihub-list[hidden] { display: none; }
     .aihub-row { display: flex; align-items: center; gap: 10px; min-height: 30px; }
     .aihub-row > :first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; color: inherit; text-decoration: none; }
@@ -31,6 +34,8 @@
     .aihub-stop { font: 13px/1 system-ui, -apple-system, sans-serif; color: #ececf1; background: #34343f; border: 0;
       border-radius: 999px; padding: 4px 10px; min-height: 30px; cursor: pointer; white-space: nowrap; }
     .aihub-stop.aihub-sure { background: #d9534f; }
+    .aihub-note { color: #f5b942; font-size: 13px; padding: 2px 0 4px 14px; }
+    .aihub-note[hidden] { display: none; }
     .aihub-sum { border-top: 1px solid #34343f; margin-top: 4px; padding-top: 4px; }
   `;
   const bar = document.createElement("div");
@@ -67,10 +72,21 @@
   const list = make("div");
   list.id = "aihub-list";
   list.hidden = true;
-  button.addEventListener("click", () => {
-    list.hidden = !list.hidden;
-    arrow.textContent = list.hidden ? "▾" : "▴";
-    button.setAttribute("aria-expanded", String(!list.hidden));
+  const open = (on) => {
+    list.hidden = !on;
+    arrow.textContent = on ? "▴" : "▾";
+    button.setAttribute("aria-expanded", String(on));
+  };
+  button.addEventListener("click", () => open(list.hidden));
+  // a tap anywhere else, or Esc, closes it
+  document.addEventListener("pointerdown", (e) => {
+    if (!asking && !list.hidden && !list.contains(e.target) && !button.contains(e.target)) open(false);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !list.hidden) {
+      open(false);
+      button.focus();
+    }
   });
   bar.append(home, button, list);
 
@@ -121,6 +137,53 @@
   const sumRow = row("aihub-tool aihub-sum", "AI Hub in all");
   const macRow = row("aihub-part", "The whole Mac, everything open");
 
+  // How much of the Mac's memory the models may use: More raises it, Normal puts it back. macOS asks for the password on
+  // the Mac's screen, so the button is only there (a phone sees the number).
+  const gpuRow = row("aihub-part", "The models can use up to");
+  const gpuNote = make("div", "aihub-note");
+  gpuNote.hidden = true;
+  const gpuButton = make("button", "aihub-stop", "More");
+  gpuButton.type = "button";
+  const onMac = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+  if (onMac) gpuRow.slot.append(gpuButton);
+  let gpuNow = null, asking = false, noteTimer = null;
+  const say = (text, stay) => {
+    clearTimeout(noteTimer);
+    write(gpuNote, text);
+    gpuNote.hidden = !text;
+    if (text && !stay) noteTimer = setTimeout(() => say(""), 12000);
+  };
+  function showGraphics(g) {
+    gpuNow = g;
+    write(gpuRow.size, gb(g.limit).replace(/^1\d\d GB$/, `${(g.limit / GB).toFixed(1).replace(".0", "")} GB`));
+    if (!asking) write(gpuButton, g.raised ? "Normal" : "More");
+    gpuButton.title = g.raised ? "Back to macOS's own limit" : `Let the models use up to ${gb(g.more)}`;
+  }
+  gpuButton.addEventListener("click", async () => {
+    if (!gpuNow || asking) return;
+    asking = true;
+    const raise = !gpuNow.raised;
+    gpuButton.disabled = true;
+    write(gpuButton, "Waiting…");
+    say(raise ? `Type your Mac's password in the box to let the models use up to ${gb(gpuNow.more)}.`
+      : "Type your Mac's password in the box to go back to normal.", true);
+    let done = null;
+    try {
+      const res = await fetch("/hub/api/graphics", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ raised: raise }) });
+      done = await res.json();
+      if (!res.ok) done = { ok: false, message: typeof done.detail === "string" ? done.detail : "That didn't work." };
+    } catch {
+      done = { ok: false, message: "Can't reach AI Hub." };
+    }
+    asking = false;
+    gpuButton.disabled = false;
+    if (done.graphics) showGraphics(done.graphics);
+    else showGraphics(gpuNow);
+    say(done.ok ? (raise ? "Done, until the Mac restarts. A loaded model uses it the next time it loads." : "Back to normal.")
+      : done.message);
+  });
+
   function show(data) {
     const live = data.apps.filter((t) => t.state === "starting" || t.state === "running").sort((a, b) => b.memory - a.memory);
     // (a hub from before it counted program by program: the tools' own totals)
@@ -152,6 +215,10 @@
     write(sumRow.size, gb(all));
     write(macRow.size, `${gb(data.mac.used)} of ${gb(data.mac.total)}`);
     wanted.push(sumRow.el, macRow.el);
+    if (data.graphics) {   // (not from a hub from before it could)
+      showGraphics(data.graphics);
+      wanted.push(gpuRow.el, gpuNote);
+    }
     // Only re-order when something came or went (moving a node keeps it).
     if (wanted.some((el, i) => list.children[i] !== el) || list.children.length !== wanted.length) list.replaceChildren(...wanted);
   }

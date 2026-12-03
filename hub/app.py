@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
-from . import apps, settings
+from . import apps, graphics, settings
 
 WEB = Path(__file__).resolve().parent / "web"
 BAR = b'<script src="/hub/bar.js" defer></script>'
@@ -60,7 +60,8 @@ def tiles():
 
 @app.get("/hub/api/status")
 async def status():
-    return {**apps.status(), "pages": settings.get().get("pages", []), "octavia": {"state": await _octavia_state()}}
+    return {**apps.status(), "graphics": graphics.status(), "pages": settings.get().get("pages", []),
+            "octavia": {"state": await _octavia_state()}}
 
 
 # ---- Octavia: her own app (the Octavia repo), not one of the hub's tools: the hub never starts her. While
@@ -111,6 +112,24 @@ def stop(app_id: str):
     tool = _app_or_404(app_id)
     apps.stop(tool)
     return {"state": apps.state(tool)}
+
+
+class GraphicsRequest(BaseModel):
+    raised: bool  # True: More; False: back to normal
+
+
+@app.post("/hub/api/graphics")
+async def set_graphics(req: GraphicsRequest, request: Request):
+    """Raise the graphics memory limit, or put it back: macOS asks for the password on the Mac's screen. Only from the
+    Mac itself, and only from the hub's own pages (no other device or website can make that box come up)."""
+    here = {"127.0.0.1", "::1"}
+    host = request.headers.get("host", "")
+    name = host.rsplit(":", 1)[0].strip("[]")
+    origin = request.headers.get("origin", "")
+    if (not request.client or request.client.host not in here or name not in here | {"localhost"}
+            or origin != f"http://{host}"):
+        raise HTTPException(403, "Only on the Mac itself: that's where its password box comes up.")
+    return await asyncio.to_thread(graphics.change, req.raised)
 
 
 class RoomRequest(BaseModel):

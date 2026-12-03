@@ -7,6 +7,9 @@
   "_headroom_gb": "Memory kept free when a tool loads a model. If a model won't fit with this much left, the hub asks Code AI to let go of models it's holding but not using (Talk's Gemma last).",
   "headroom_gb": 16,
 
+  "_graphics_keep_gb": "Memory left for macOS and everything else when you raise the graphics memory limit (More, in the Memory list). At least 8.",
+  "graphics_keep_gb": 16,
+
   "_safety_models": "The folder inside models_dir holding the nudity checkers, shared by every tool that checks pictures or videos. Each tool is told where it is when it starts.",
   "safety_models": "SafetyModels",
 

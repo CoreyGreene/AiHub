@@ -29,5 +29,7 @@ Inside it, one folder per kind: `ImageModels`, `MeshModels`, `GeneralModels` (la
 - `GET /hub/api/status`: each tool's state (running, starting, stopped, failed, not_set_up), its memory and its
   `parts` (each program's), the hub's own (`hub`), all of it (`total`), and the computer's memory (`mac`).
 - `POST /hub/api/apps/{id}/start`, `POST /hub/api/apps/{id}/stop`
+- `POST /hub/api/graphics`: `{"raised": true}` raises how much memory the models may use (all but `graphics_keep_gb`), false puts
+  it back; macOS asks for the password on the Mac's screen. Only from the Mac itself.
 - `POST /hub/api/listen`: a recording in (the body), its words out (`{"text"}`); starts Talk if needed.
 - `/{id}/…`: that tool's own pages and API.
