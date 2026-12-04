@@ -21,7 +21,7 @@ Only `prompt` and `items` are needed.
 | `prompt` | The instructions for **one** item. `{field}` is replaced by that item's field (`{old}`, `{file}`...), `{folder}` by the run's folder. A field an item doesn't have becomes "(not given)". One string, or a list of lines (easier to write). |
 | `items` | The list of items, each an object with all its fields: `[{"character": "Becky", "old": "...", "new": "..."}, ...]`. One item per line is easiest to read. When you load the file, the page warns if items are missing a `{field}` the prompt uses. |
 | `name` | Shown in the runs list, so you can find the run later. Left out, the file's name is used (`becky-fixes.json` is "becky-fixes"). |
-| `model`, `thinking` | Which model (`gemma-31b`, `qwen-122b`...), and its thinking (`off`, `short`, `medium`, `on`...). The page can change them. |
+| `model`, `thinking` | Which model (`qwen4-35b`, `gemma-26b`...), and its thinking (`off`, `short`, `medium`, `on`...). The page can change them. |
 | `can_change_files` | On unless the file says `false` (for a job that only reads). Every file is backed up first, so any item, or the whole run, can be undone. |
 | `required` | Fields every item must have, e.g. `["old", "new"]`: a file with an item missing one won't start. Rarely needed: the page's warning covers most slips. |
 | `search` | Text Code AI finds in the folder before the model starts, e.g. `"{old}"`. The matching lines go in the prompt, so it starts in the right place. |

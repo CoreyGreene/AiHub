@@ -455,11 +455,11 @@ TOOLS = [
                            "Not for a split task: story_minutes is."},
          "story_minutes": {"type": "number", "description": "With research_model: minutes each story gets, and the "
                            "fix turn at the end (default 20, 1-240)."},
-         "research_model": {**S, "description": "Split research and work: this model (e.g. qwen38-flash-next) "
-                            "reads the project and writes up to 5 stories; `model` (e.g. gemma-31b) then does them in "
+         "research_model": {**S, "description": "Split research and work: this model (e.g. qwen4-35b) "
+                            "reads the project and writes up to 5 stories; `model` (e.g. gemma-26b) then does them in "
                             "order, and one that fails stops the run. Empty = no split."},
          "research_thinking": {**S, "description": "With research_model: its own thinking level (e.g. deep, 8,000 "
-                               "tokens, for qwen38-flash-next); empty = `thinking`."},
+                               "tokens, for qwen4-35b); empty = `thinking`."},
          "one_conversation": {"type": "boolean", "description": "With research_model: the working model keeps one "
                               "conversation through all the stories (default false: each story its own)."},
          "plan_minutes": {"type": "number", "description": "Minutes it may look around before writing its plan, "
