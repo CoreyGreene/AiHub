@@ -93,15 +93,16 @@ def overlay(data: dict) -> dict:
     return data
 
 
-def turn(history: list[dict], text: str, voice_id: str, stop=lambda: False):
+def turn(history: list[dict], text: str, voice_id: str, stop=lambda: False, image: str = ""):
     """One turn, answered by her: the same events Talk's pages and the iPhone app always had, {"say", "audio"},
-    {"did"}, {"error"} and last {"done", "messages"}. Talk adds the audio."""
+    {"did"}, {"error"} and last {"done", "messages"}. Talk adds the audio. image: what the iPhone's camera sees
+    (a JPEG, base64), passed on for her to look at if she needs to."""
     if not present():
         yield {"error": "Octavia isn't open on the Mac. Open her to talk."}
         yield {"done": True, "messages": []}
         return
     try:
-        with httpx.stream("POST", _her["url"] + "/api/turn", json={"history": history, "text": text},
+        with httpx.stream("POST", _her["url"] + "/api/turn", json={"history": history, "text": text, "image": image},
                           timeout=httpx.Timeout(10, read=900)) as r:
             if r.status_code >= 400:
                 yield {"error": f"She couldn't answer ({r.status_code})."}

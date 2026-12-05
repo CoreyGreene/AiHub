@@ -27,6 +27,19 @@ Read the file below and write:
 
 No headings, no lists other than that, no code. Don't guess at things the file doesn't show."""
 
+CONVERSATION_PROMPT = """You write short notes about saved conversations between a user and their assistant (or things the
+user asked it to remember), so the right one can be found later from a question about it.
+
+Read it and write:
+1. Two to four plain sentences saying what was said: the topics, and the specific names, places, things, numbers,
+   dates, plans and decisions in it (e.g. "The user plans to call their game's new ship the Kestrel, blue with orange
+   stripes."). Don't say it's a conversation, a file or a log; just what it's about.
+2. A line starting "Key words:" with the names, things and topics in it someone might ask about, comma separated.
+
+No headings, no lists other than that. Don't guess at things it doesn't say."""
+
+PROMPTS = {"files": NOTE_PROMPT, "conversations": CONVERSATION_PROMPT}  # a project's kind: how its notes are written
+
 HASH_LINE = re.compile(r"<!-- finder: sha256=([0-9a-f]{64})")
 
 
@@ -130,9 +143,9 @@ def _start_code_ai(client: httpx.Client, hub: str) -> None:
     raise BuildError("Code AI took too long to start.")
 
 
-def ask(client: httpx.Client, cfg: dict, rel: str, text: str, part: str = "") -> str:
+def ask(client: httpx.Client, cfg: dict, rel: str, text: str, part: str = "", prompt: str = NOTE_PROMPT) -> str:
     where = f"File: {rel}" + (f" ({part})" if part else "")
-    note = chat(client, cfg, [{"role": "system", "content": NOTE_PROMPT},
+    note = chat(client, cfg, [{"role": "system", "content": prompt},
                               {"role": "user", "content": f"{where}\n\n```\n{text}\n```"}])
     if not note:
         raise BuildError("Code AI gave an empty note.")
@@ -180,7 +193,8 @@ def has_note(output: Path, rel: str, digest: str) -> bool:
     return bool(found and found.group(1) == digest)
 
 
-def make_note(client: httpx.Client, cfg: dict, source: Path, output: Path, path: Path, stop: threading.Event) -> None:
+def make_note(client: httpx.Client, cfg: dict, source: Path, output: Path, path: Path, stop: threading.Event,
+              prompt: str = NOTE_PROMPT) -> None:
     rel = str(path.relative_to(source))
     raw = path.read_bytes()
     text = raw.decode("utf-8", errors="replace")
@@ -190,9 +204,9 @@ def make_note(client: httpx.Client, cfg: dict, source: Path, output: Path, path:
         if stop.is_set():
             return
         if len(parts) == 1:
-            body.append(ask(client, cfg, rel, chunk))
+            body.append(ask(client, cfg, rel, chunk, prompt=prompt))
         else:
-            body.append(f"## Lines {first}–{last}\n\n" + ask(client, cfg, rel, chunk, f"lines {first}–{last}"))
+            body.append(f"## Lines {first}–{last}\n\n" + ask(client, cfg, rel, chunk, f"lines {first}–{last}", prompt))
     head = (f"# {rel}\n<!-- finder: sha256={hashlib.sha256(raw).hexdigest()} bytes={len(raw)} "
             f"model={cfg.get('note_model', '')} made={time.strftime('%Y-%m-%d %H:%M:%S')} -->\n\n")
     out = note_path(output, rel)
@@ -229,14 +243,15 @@ class Build:
                       "made": 0, "vectors_done": 0, "vectors_total": 0, "vectors_made": 0,
                       "unchanged": 0, "current": "", "left_out": [], "errors": [], "started": time.time(),
                       "finished": None}
-        self.thread = threading.Thread(target=self._run, args=(source, output, project.get("skip", [])), daemon=True)
+        self.thread = threading.Thread(target=self._run, args=(source, output, project.get("skip", []),
+                                                                PROMPTS[project.get("kind") or "files"]), daemon=True)
         self.thread.start()
         return self.view()
 
     def request_stop(self) -> None:
         self.stop.set()
 
-    def _run(self, source: Path, output: Path, skip: list[str]) -> None:
+    def _run(self, source: Path, output: Path, skip: list[str], prompt: str = NOTE_PROMPT) -> None:
         cfg = settings.load()
         try:
             files, left = files_in(source, cfg, skip)
@@ -252,7 +267,7 @@ class Build:
                         if has_note(output, rel, hashlib.sha256(path.read_bytes()).hexdigest()):
                             self._set(unchanged=self.state["unchanged"] + 1)
                         else:
-                            make_note(client, cfg, source, output, path, self.stop)
+                            make_note(client, cfg, source, output, path, self.stop, prompt)
                             if not self.stop.is_set():
                                 self._set(made=self.state["made"] + 1)
                     except BuildError as err:

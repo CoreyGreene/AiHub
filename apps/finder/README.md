@@ -53,6 +53,12 @@ python3 start.py            # makes .venv, installs requirements, starts on port
 - **Scores can't say "no match"** (an unrelated question can out-score a weak real one), so **check** has Code AI's
   model (`note_model`) read the top 5 notes and say which fit; none fit = "No good match".
 
+## Kinds of project
+
+- A project saved with `"kind": "conversations"` (through the API; Octavia's memory is one) gets notes on what was
+  said, with its names, plans and decisions (`CONVERSATION_PROMPT` in `server/notes.py`), not on what a file is for.
+  Saving it again without `kind` keeps the kind it has. Changing a project's kind doesn't redo notes already made.
+
 ## Open, and the connector (step 6)
 
 - Each result has **Open** (`open_command` in settings, with `{path}` and `{line}`; this Mac's

@@ -102,8 +102,9 @@ def all_projects() -> list[dict]:
     return out
 
 
-def save(name: str, source: str, output: str, old_name: str = "", skip=None) -> dict:
-    from .notes import clean_skips
+def save(name: str, source: str, output: str, old_name: str = "", skip=None, kind: str | None = None) -> dict:
+    """kind: how its notes are written (notes.PROMPTS: files, or conversations); None keeps what it was."""
+    from .notes import PROMPTS, clean_skips
 
     name = re.sub(r"\s+", " ", (name or "").strip())
     if not name:
@@ -140,7 +141,13 @@ def save(name: str, source: str, output: str, old_name: str = "", skip=None) -> 
     elif any(e for e in out.iterdir() if not e.name.startswith(".")):
         raise ProjectError("Pick an empty output folder (or make a new one), so nothing in it gets mixed up.")
 
+    if kind is None:
+        kind = next((p.get("kind", "") for p in items if p["name"] == keep), "")
+    if kind and kind not in PROMPTS:
+        raise ProjectError(f"A project's kind is one of: {', '.join(PROMPTS)}.")
     project = {"name": name, "source": str(src), "output": str(out), "skip": clean_skips(skip)}
+    if kind and kind != "files":
+        project["kind"] = kind
     items = [p for p in items if p["name"] != keep] + [project]
     _write(sorted(items, key=lambda p: p["name"].lower()))
     try:

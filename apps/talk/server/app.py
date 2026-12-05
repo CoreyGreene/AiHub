@@ -9,7 +9,7 @@ things) and says her answer out loud (voice.py), a sentence at a time.
     POST /api/say    {text, voice}        that text said, as audio/wav (to hear a voice)
     POST /api/speak  {text, voice}        that text said out loud on the Mac's speakers, her mouth moving with it
                                           (/api/live): Octavia's connector, when Claude has her say something
-    POST /api/turn   {history, text, voice}  one turn, as lines of JSON as it goes: Octavia answers, Talk speaks (her.py)
+    POST /api/turn   {history, text, voice, image?}  one turn (image: the iPhone camera's JPEG, for her), as lines of JSON as it goes: Octavia answers, Talk speaks (her.py)
     POST /api/assistant/here {url, name, wake_phrase, end_phrase, end_phrase_aliases, voice} | {url, gone}
                                 Octavia's check-in, every few seconds while she's open (her.py)
     GET  /api/assistant          who answers: {name, wake_phrase, end_phrase, voice, here} (the iPhone app, the Talk page)
@@ -176,6 +176,7 @@ class TurnRequest(BaseModel):
     text: str
     history: list[dict] = []
     voice: str = ""
+    image: str = ""  # the iPhone's camera, when it's on: a JPEG (base64), passed on to her
 
 
 @app.post("/api/turn")
@@ -192,7 +193,7 @@ def turn(req: TurnRequest):
     def lines():
         global _last_talk
         try:
-            for event in her.turn(req.history[-40:], text, req.voice or settings.get()["voice"], stopped.is_set):
+            for event in her.turn(req.history[-40:], text, req.voice or settings.get()["voice"], stopped.is_set, req.image):
                 _last_talk = time.time()
                 yield json.dumps(event) + "\n"
         finally:
