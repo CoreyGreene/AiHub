@@ -1,7 +1,7 @@
 {
   "_about": "How CodeAi runs. To change something on this machine only, put just those keys in server/settings.local.json; it is never committed. The model list lives there too, since it holds this machine's folders.",
 
-  "_models": "The models you can pick, first = the default. Each: id (short, no spaces), name (shown on the page), path (the model's folder: just its name to look in models_dir, or a full path; ~ is fine), note (shown under the picker), thinking (which thinking_levels it has), server_args (extra settings for mlx_lm's server, e.g. [\"--kv-bits\", \"8\"]).",
+  "_models": "The models you can pick, first = the default. Each: id (short, no spaces), name (shown on the page), path (the model's folder: just its name to look in models_dir, or a full path; ~ is fine), note (shown under the picker), thinking (which thinking_levels it has), server_args (extra settings for mlx_lm's server, e.g. [\"--kv-bits\", \"8\"]), sampling (how it picks its words, over its folder's generation_config.json: temperature, top_p, top_k, min_p, repetition_penalty, presence_penalty), sampling_off (over those, when its thinking is off: Qwen 4's makers give a set of their own for that).",
   "models": [],
 
   "_models_dir": "Where a model path that's just a folder name is looked for. When AiHub starts CodeAi it gives its own (the GeneralModels folder), which wins.",
@@ -21,8 +21,8 @@
   "_thinking_levels": "The Thinking choices a model can have. A model lists the ones it understands in its own \"thinking\" (the first a tab shows = the default there); with none, the page hides the choice. template: what the model's chat template is given. where: which Ask tab shows it (standard, advanced, both). budget: the most thinking tokens before CodeAi stops the thinking and has it answer with what it has (0 or none = no limit). Short, Medium and Long are CodeAi's own: Gemma 4 and Qwen3.5 only have thinking on or off.",
   "thinking_levels": {
     "on": {"label": "On: thinks first (better, slower)", "template": {"enable_thinking": true}, "where": "standard"},
-    "long": {"label": "Long: thinks as long as it likes", "template": {"enable_thinking": true}, "where": "advanced"},
-    "deeper": {"label": "Deeper: up to 16,000 thinking tokens (about 15 minutes)", "template": {"enable_thinking": true}, "budget": 16000, "where": "advanced"},
+    "long": {"label": "Long: thinks as long as it likes (Qwen 4: its most effort)", "template": {"enable_thinking": true, "reasoning_effort": "xhigh"}, "where": "advanced"},
+    "deeper": {"label": "Deeper: up to 16,000 thinking tokens (about 15 minutes; Qwen 4: its most effort)", "template": {"enable_thinking": true, "reasoning_effort": "xhigh"}, "budget": 16000, "where": "advanced"},
     "deep": {"label": "Deep: up to 8,000 thinking tokens (about 8 minutes)", "template": {"enable_thinking": true}, "budget": 8000, "where": "advanced"},
     "medium": {"label": "Medium: up to 4,000 thinking tokens (about 4 minutes)", "template": {"enable_thinking": true}, "budget": 4000, "where": "advanced"},
     "short": {"label": "Short: up to 1,000 thinking tokens (about a minute)", "template": {"enable_thinking": true}, "budget": 1000, "where": "advanced"},
@@ -62,7 +62,7 @@
   "story_retries": 1,
 
   "_max_tokens": "Longest answer, thinking included, in tokens.",
-  "max_tokens": 32000,
+  "max_tokens": 64000,
 
   "_memory": "prompt_cache_size: past conversations the model server keeps ready (each takes memory; the model tests showed 10 can grow to over 100 GB). cache_gb: MLX's cache of freed memory.",
   "prompt_cache_size": 2,

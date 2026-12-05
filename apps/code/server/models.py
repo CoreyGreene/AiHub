@@ -321,11 +321,12 @@ SAMPLING_KEYS = ("temperature", "top_p", "top_k", "min_p", "repetition_penalty",
 _sampling: dict[str, dict] = {}
 
 
-def sampling(m: dict) -> dict:
+def sampling(m: dict, thinking_off: bool = False) -> dict:
     """How the model picks its words: its makers' own settings (its folder's generation_config.json: Gemma 4's
     temperature 1.0, top_p 0.95, top_k 64), with the model's "sampling" in Code AI's settings over them. Without
     them the model server picks the single likeliest word every time (temperature 0), and thinking models then go round
-    in circles, the same sentence again and again (the user's runs, 2026-11-28)."""
+    in circles, the same sentence again and again (the user's runs, 2026-11-28). thinking_off: its "sampling_off" over
+    those too (Qwen 4's makers give one set for thinking and another for answering straight away)."""
     path = m.get("path", "")
     if path not in _sampling:
         try:
@@ -333,7 +334,8 @@ def sampling(m: dict) -> dict:
         except (OSError, ValueError):
             config = {}
         _sampling[path] = {k: config[k] for k in SAMPLING_KEYS if isinstance(config.get(k), (int, float))}
-    return {**_sampling[path], **{k: v for k, v in (m.get("sampling") or {}).items() if k in SAMPLING_KEYS}}
+    mine = {**(m.get("sampling") or {}), **((m.get("sampling_off") or {}) if thinking_off else {})}
+    return {**_sampling[path], **{k: v for k, v in mine.items() if k in SAMPLING_KEYS}}
 
 
 def stream(model_id: str, messages: list[dict], template: dict, stop: threading.Event, tools: list | None = None,
@@ -346,7 +348,7 @@ def stream(model_id: str, messages: list[dict], template: dict, stop: threading.
         "max_tokens": settings.get()["max_tokens"],
         "stream": True,
         "chat_template_kwargs": template,
-        **sampling(settings.model(model_id) or {}),
+        **sampling(settings.model(model_id) or {}, thinking_off=template.get("enable_thinking") is False),
         **(extra or {}),   # (this turn's own, over them: jobs' presence penalty after a loop)
     }
     if tools:
