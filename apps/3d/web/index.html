@@ -34,6 +34,17 @@
         <span id="make-drop-text">Tap to choose a picture, or drop one here.<br>
           <span class="muted small">One object on a plain background works best.</span></span>
       </label>
+      <button id="pick-open" type="button" class="button">Choose from Image AI's Library</button>
+      <div id="pick-box" class="pick-box" hidden>
+        <div class="head-row">
+          <button id="pick-back" type="button" class="button small-button" hidden>← All</button>
+          <strong id="pick-where"></strong>
+          <input id="pick-search" class="text-input search" type="search" placeholder="Search" aria-label="Search Image AI's Library by name" autocomplete="off">
+          <button id="pick-close" type="button" class="button small-button">Close</button>
+        </div>
+        <p id="pick-error" class="error-line" hidden></p>
+        <div id="pick-grid" class="library-grid pick-grid"><p class="muted">Loading…</p></div>
+      </div>
       <label class="field">
         <span class="label">Name</span>
         <input id="make-name" class="text-input" type="text" maxlength="60" placeholder="Item Fridge" autocomplete="off">

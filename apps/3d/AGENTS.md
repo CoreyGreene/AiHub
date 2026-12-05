@@ -45,6 +45,10 @@ texture tools and `local-model/`, which holds the models): see trellis-mac's
   removed, the working one stopped (that stops the worker; the next job reloads it).
 - **Library** (`server/library.py`): `library/<slug>/model.json` + `pictures/` + `<version>.glb`.
   Same name → more versions of the same model. Served under `/files/<slug>/…`.
+- **Make from Image AI** (`web/js/pick.js`): "Choose from Image AI's Library" shows Image AI's
+  characters and items through the hub (`/image/api/characters…`, started with
+  `/hub/api/apps/image/start` if it isn't running); a tapped picture is fetched and used as if dropped in.
+  Works only under the hub.
 - **Bulk:** `/api/browse` shows folders inside the allowed ones (settings `folders`,
   set per machine in `settings.local.json`); `/api/bulk` makes a model per picture,
   named from the file name, skipping names already in the library.

@@ -1,6 +1,7 @@
 // Make: choose a picture, name it, how many versions; then watch them being made.
 
 import { api, el, jobLine, showError } from "./api.js";
+import { setupPicker } from "./pick.js";
 
 const drop = document.getElementById("drop");
 const fileInput = document.getElementById("make-file");
@@ -21,7 +22,9 @@ let timer = null;
 // "item_fridge-2.png" -> "item fridge 2"
 const nameFromFile = (file) => file.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim();
 
-function choose(file) {
+let autoName = ""; // the name last filled in for the user, replaced when they choose another picture
+
+function choose(file, name = nameFromFile(file)) {
   if (!file || !/^image\/(png|jpeg|webp)$/.test(file.type)) {
     showError(error, new Error("Choose a PNG, JPG or WebP picture."));
     return;
@@ -31,8 +34,11 @@ function choose(file) {
   preview.src = URL.createObjectURL(file);
   preview.hidden = false;
   dropText.hidden = true;
-  if (!nameInput.value.trim()) nameInput.value = nameFromFile(file);
+  const typed = nameInput.value.trim();
+  if (!typed || typed === autoName) nameInput.value = autoName = name;
 }
+
+setupPicker(choose);
 
 fileInput.addEventListener("change", () => choose(fileInput.files[0]));
 drop.addEventListener("dragover", (e) => {
