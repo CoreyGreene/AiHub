@@ -112,6 +112,30 @@ def new_version(slug: str, picture: str, seed: int) -> dict:
     return version
 
 
+def flat_version(slug: str, source_id: str) -> tuple[dict, Path, Path]:
+    """For flattening: (the source version, its GLB, where the new version's GLB goes)."""
+    data = _read(slug)
+    source = next((v for v in (data or {}).get("versions", []) if v["id"] == source_id), None)
+    if source is None or source.get("status") != "done":
+        raise LibraryError("That version isn't there any more.")
+    folder = root() / slug
+    return source, folder / f"{source_id}.glb", folder / f"{uuid.uuid4().hex[:12]}.glb"
+
+
+def add_flat_version(slug: str, source: dict, glb: Path, faces: int, cards: int, seconds: float) -> dict:
+    """The flattened copy of source, as a new version (newest last), made from the same picture."""
+    with _lock:
+        data = _read(slug)
+        if data is None:
+            glb.unlink(missing_ok=True)
+            raise LibraryError("That model isn't there any more.")
+        version = {"id": glb.stem, "picture": source["picture"], "seed": source["seed"], "created": time.time(),
+                   "status": "done", "seconds": seconds, "faces": faces, "from": source["id"], "flat": cards}
+        data["versions"].append(version)
+        _write(slug, data)
+    return version
+
+
 def update_version(slug: str, version_id: str, **changes) -> None:
     with _lock:
         data = _read(slug)
@@ -138,6 +162,7 @@ def delete_version(slug: str, version_id: str) -> None:
             raise LibraryError("That version is still being made. Stop it on the Queue first.")
         data["versions"] = [v for v in data["versions"] if v["id"] != version_id]
         (root() / slug / f"{version_id}.glb").unlink(missing_ok=True)
+        (root() / slug / f".pick-{version_id}.glb").unlink(missing_ok=True)
         if not data["versions"]:
             shutil.rmtree(root() / slug, ignore_errors=True)
             return

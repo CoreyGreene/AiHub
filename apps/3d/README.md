@@ -21,6 +21,11 @@ another in `server/settings.local.json`). Its models are in trellis-mac's
 {"folders": [{"name": "Desktop", "path": "~/Desktop"}]}
 ```
 
+**Flatten parts** (a model's page): tap a thin part (a chain, one side of a wire basket) and
+3D AI finds all of it; tap more parts, then Flatten. Each part becomes one flat, see-through
+picture of itself (a rectangle seen from both sides), saved as a new version; the rest of the
+model stays as it was. A fence's two chains: 198,534 → 115,963 triangles.
+
 | API | |
 |---|---|
 | `POST /api/make?name=&versions=&filename=` | body: the picture; queues versions |
@@ -30,5 +35,7 @@ another in `server/settings.local.json`). Its models are in trellis-mac's
 | `GET /api/browse?path=`, `POST /api/bulk` | `{folder, versions, skip_existing}` |
 | `GET /api/jobs`, `POST /api/jobs/{id}/stop`, `POST /api/batches/{id}/stop` | the queue |
 | `GET /api/status` | is TRELLIS ready, loaded, busy |
+| `POST /api/models/{slug}/versions/{id}/pick` | `{seeds, tap, view}` picks (or drops) the part at tap; a preview GLB |
+| `POST /api/models/{slug}/versions/{id}/flatten` | `{seeds}` the picked parts made flat, as a new version |
 
 The 3D viewer is Google's [model-viewer](https://modelviewer.dev) (Apache-2.0), in `web/vendor/`.

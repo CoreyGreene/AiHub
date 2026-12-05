@@ -49,6 +49,16 @@ texture tools and `local-model/`, which holds the models): see trellis-mac's
   characters and items through the hub (`/image/api/characters…`, started with
   `/hub/api/apps/image/start` if it isn't running); a tapped picture is fetched and used as if dropped in.
   Works only under the hub.
+- **Flatten parts** (`web/js/flatten.js`, `server/parts.py`, `server/parts_worker.py`): on a model's page,
+  taps on thin parts (a chain, a wire side) pick them; Flatten swaps each for a textured rectangle
+  (glTF `alphaMode: MASK`, double-sided) drawn from the part itself, saved as a new version
+  (`from`: its source, `flat`: how many). The worker runs in trellis-mac's Python (trimesh, scipy,
+  OpenCV; no AI model), kept running like TRELLIS's and let go after 5 idle minutes. A tap sends the
+  model's own point (`positionAndNormalFromPoint`, with the auto-spin undone first) and the camera's
+  line of sight; the worker grows the part from it: as thin as the tap's spot (thickness from a
+  filled cube grid), on one plane (RANSAC near the tap), only the area around the tap (tubes running
+  off it are left), plus crumbs inside. Each tap writes a preview GLB (`.pick-<version>.glb` in the
+  model's folder) with the picked faces as a bright mesh. Settings at the top of `parts_worker.py`.
 - **Bulk:** `/api/browse` shows folders inside the allowed ones (settings `folders`,
   set per machine in `settings.local.json`); `/api/bulk` makes a model per picture,
   named from the file name, skipping names already in the library.

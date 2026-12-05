@@ -3,6 +3,7 @@
 Library files (pictures, GLBs) are served under /files/<slug>/...
 """
 
+import time
 import uuid
 from pathlib import Path
 
@@ -11,7 +12,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import jobs, library, settings, trellis
+from . import jobs, library, parts, settings, trellis
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 
@@ -143,6 +144,59 @@ def delete_version(slug: str, version: str) -> dict:
     except library.LibraryError as err:
         raise HTTPException(400, str(err))
     return {"ok": True, "model_left": library.get(slug) is not None}
+
+
+# ---------- flatten parts: thin parts become flat pictures ----------
+
+class Pick(BaseModel):
+    seeds: list[list[float]] = []
+    tap: list[float] | None = None
+    view: list[float] | None = None
+
+
+def _flat_source(slug: str, version: str):
+    try:
+        return library.flat_version(slug, version)
+    except library.LibraryError as err:
+        raise HTTPException(404, str(err))
+
+
+@app.post("/api/models/{slug}/versions/{version}/pick")
+def pick(slug: str, version: str, req: Pick) -> dict:
+    """A tap while picking: adds the part there, or drops it if it's picked. Answers the parts picked
+    and a preview of the model with them shown bright."""
+    _, glb, _ = _flat_source(slug, version)
+    preview = glb.with_name(parts.preview_name(version))
+    try:
+        answer = parts.ask("pick", glb=str(glb), seeds=req.seeds, tap=req.tap, view=req.view, preview=str(preview))
+    except parts.PartsError as err:
+        raise HTTPException(400, str(err))
+    return {"seeds": answer["seeds"], "parts": answer["parts"], "picked": answer["picked"], "faces": answer["faces"],
+            "preview": f"files/{slug}/{preview.name}?t={time.time():.3f}"}
+
+
+@app.delete("/api/models/{slug}/versions/{version}/pick")
+def stop_picking(slug: str, version: str) -> dict:
+    (library.root() / slug / parts.preview_name(version)).unlink(missing_ok=True)
+    return {"ok": True}
+
+
+@app.post("/api/models/{slug}/versions/{version}/flatten")
+def flatten(slug: str, version: str, req: Pick) -> dict:
+    """The picked parts made flat, saved as a new version."""
+    if not req.seeds:
+        raise HTTPException(400, "Tap a part to pick it first.")
+    source, glb, out = _flat_source(slug, version)
+    started = time.time()
+    try:
+        answer = parts.ask("flatten", glb=str(glb), seeds=req.seeds, out=str(out))
+        made = library.add_flat_version(slug, source, out, answer["faces"], answer["cards"],
+                                        round(time.time() - started, 1))
+    except (parts.PartsError, library.LibraryError) as err:
+        raise HTTPException(400, str(err))
+    finally:
+        glb.with_name(parts.preview_name(version)).unlink(missing_ok=True)
+    return {"version": made["id"]}
 
 
 # ---------- references: models to compare others with ----------

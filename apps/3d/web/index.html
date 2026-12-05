@@ -106,6 +106,17 @@
         <a id="version-download" class="button" download>Download GLB</a>
         <button id="version-delete" type="button" class="button danger">Delete version</button>
       </div>
+      <button id="flatten-open" type="button" class="button wide" hidden>Flatten parts</button>
+      <div id="flatten-box" class="flatten-box" hidden>
+        <p class="small">Tap a thin part (a chain, a wire side) to pick it; tap it again to drop it.
+          Look at it from the front first. Each part becomes one flat picture of itself, in a new version.</p>
+        <p id="flatten-state" class="muted small">Nothing picked yet.</p>
+        <div class="actions">
+          <button id="flatten-go" type="button" class="primary" disabled>Flatten</button>
+          <button id="flatten-cancel" type="button" class="button">Cancel</button>
+        </div>
+        <p id="flatten-error" class="error-line" hidden></p>
+      </div>
       <details class="more">
         <summary>Make more versions</summary>
         <div class="more-body">

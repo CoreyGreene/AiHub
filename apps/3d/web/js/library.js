@@ -3,6 +3,7 @@
 
 import { api, askFirst, el, plural, postJson, showError } from "./api.js";
 import { compareWith, stopComparing } from "./compare.js";
+import { flattenFor, stopFlatten } from "./flatten.js";
 
 const listCard = document.getElementById("library-list-card");
 const list = document.getElementById("library-list");
@@ -35,6 +36,7 @@ export function showLibrary(slug) {
   showError(modelError, null);
   if (slug) return openModel(slug);
   stopComparing();
+  stopFlatten(true);
   model = null;
   modelCard.hidden = true;
   listCard.hidden = false;
@@ -190,14 +192,20 @@ function showChosen() {
       : "This version is still being made. It appears here when it's done.";
   }
   compareWith(model.name, ready ? v.url : "");
+  flattenFor(model.slug, v?.id, ready ? v.url : "", (made) => {
+    chosen = made;
+    openModel(model.slug, made);
+  });
   download.setAttribute("aria-disabled", String(!ready));
   download.href = ready ? v.url : "#";
   download.download = ready ? `${model.slug}-${model.versions.indexOf(v) + 1}.glb` : "";
   deleteVersion.disabled = !v || busy(v);
-  versionInfo.textContent = v
-    ? [ready && `${Math.round(v.seconds)} s to make`, v.faces && `${v.faces.toLocaleString()} triangles`, `seed ${v.seed}`]
-        .filter(Boolean).join(" · ")
-    : "";
+  const from = v?.from && model.versions.findIndex((x) => x.id === v.from);
+  versionInfo.textContent = !v ? ""
+    : v.from ? [from >= 0 ? `Version ${from + 1} with ${v.flat} part${v.flat === 1 ? "" : "s"} flat` : `${v.flat} flat parts`,
+        v.faces && `${v.faces.toLocaleString()} triangles`].filter(Boolean).join(" · ")
+    : [ready && `${Math.round(v.seconds)} s to make`, v.faces && `${v.faces.toLocaleString()} triangles`, `seed ${v.seed}`]
+        .filter(Boolean).join(" · ");
 }
 
 function drawMorePictures() {
