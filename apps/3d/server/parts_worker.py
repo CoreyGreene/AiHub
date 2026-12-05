@@ -8,7 +8,7 @@ Run with trellis-mac's .venv python (it has trimesh, scipy and OpenCV); 3D AI ke
           A tap on a picked part drops it; anywhere else it picks the part there. A seed is
           [x, y, z, vx, vy, vz]: the spot tapped and the way the camera looked at it.
     {"id", "cmd": "flatten", "glb", "seeds", "out"}
-        → {"id", "done": true, "faces", "cards"}
+        → {"id", "done": true, "faces", "cards", "loose"}  (loose: faces of loose crumbs removed)
 
 How a part is found, from the spot you tapped:
   1. How thick the model is everywhere (the model is filled in on a grid of little cubes, and
@@ -21,7 +21,8 @@ How a part is found, from the spot you tapped:
   3. Seen from in front, an area (wires with gaps between them) keeps only itself: tubes and legs
      that run off it as lines are left out. A part that is all line (a chain) stays whole.
   4. Little loose bits inside it come along.
-Where a part joined what stays, the hole left is closed.
+Where a part joined what stays, the hole left is closed, and small loose pieces left in the rest
+(crumbs, the stub of a chain) are removed.
 A flattened part becomes one rectangle, seen from both sides, whose picture is the part drawn
 from straight in front (clear where the gaps are: glTF alphaMode MASK).
 """
@@ -48,6 +49,7 @@ CARD_LEAST = 128
 HOLE = 0.15         # gaps closed round by wires up to this share of the model across count as area
 LINE = 0.03         # in a part's flat picture, strips narrower than 2 * this (of the model) are lines
 AREA_SHARE = 0.3    # a part is an area (keep only it) when that is at least this share of it
+LOOSE = 0.05        # after flattening, loose pieces smaller than this (of the model across) are removed
 CRUMB = 150         # loose pieces with fewer faces are crumbs: they never join two parts
 SUPER = 3           # cards are drawn this many times bigger, then shrunk (smooth edges)
 
@@ -336,11 +338,38 @@ class Model:
                 continue
             mask[faces] = True
             cards.append(self._card(faces, r["origin"], r["normal"]))
-        rest = _keep(self.mesh, ~mask)
+        loose = self._loose(~mask)
+        rest = _keep(self.mesh, ~(mask | loose))
         rest = _patch_holes(rest, self.mesh, mask, self.weld)
         meshes = [rest] + self.others + cards
         _export(meshes, out)
-        return {"faces": int(sum(len(m.faces) for m in meshes)), "cards": len(cards)}
+        return {"faces": int(sum(len(m.faces) for m in meshes)), "cards": len(cards),
+                "loose": int(loose.sum())}
+
+    def _loose(self, kept: np.ndarray) -> np.ndarray:
+        """The faces of small loose pieces in what stays: TRELLIS's crumbs, and stubs a flattened
+        part leaves behind (the end of a chain). A piece is loose when nothing joins it to the rest
+        and it is under LOOSE of the model across; bigger ones (a tube cut free) stay."""
+        a, b = self.adjacency[:, 0], self.adjacency[:, 1]
+        both = kept[a] & kept[b]
+        n = len(kept)
+        _, label = connected_components(coo_matrix((np.ones(both.sum()), (a[both], b[both])), shape=(n, n)),
+                                        directed=False)
+        label = np.where(kept, label, -1)
+        ids = np.unique(label[kept])
+        corners = self.mesh.vertices[self.mesh.faces[np.flatnonzero(kept)]]  # (k, 3, 3)
+        lab = label[kept]
+        lo = np.full((len(ids), 3), np.inf)
+        hi = np.full((len(ids), 3), -np.inf)
+        idx = np.searchsorted(ids, lab)
+        for c in range(3):
+            np.minimum.at(lo, idx, corners[:, c])
+            np.maximum.at(hi, idx, corners[:, c])
+        counts = np.bincount(idx, minlength=len(ids))
+        small = ((hi - lo).max(axis=1) < LOOSE * self.size) & (counts < counts.max())
+        out = np.zeros(n, bool)
+        out[np.flatnonzero(kept)[small[idx]]] = True
+        return out
 
     def _card(self, faces, origin, normal) -> trimesh.Trimesh:
         """One part drawn from straight in front onto a see-through rectangle."""

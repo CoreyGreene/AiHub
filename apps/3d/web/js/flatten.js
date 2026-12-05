@@ -73,7 +73,7 @@ function close() {
   openButton.hidden = false;
   viewer.classList.remove("picking");
   viewer.setAttribute("auto-rotate", "");
-  for (const name of ["disable-tap", "min-camera-orbit", "min-field-of-view", "field-of-view"]) viewer.removeAttribute(name);
+  for (const name of ["disable-tap", "field-of-view"]) viewer.removeAttribute(name);
 }
 
 function start(picking) {
@@ -93,11 +93,8 @@ function start(picking) {
     viewer.cameraOrbit = `${orbit.theta - spin}rad ${orbit.phi}rad ${orbit.radius}m`;
     viewer.jumpCameraToGoal();
   }
-  // taps pick (the viewer would otherwise move its centre to each tap); and let it come much closer
-  const size = viewer.getDimensions();
+  // taps pick (the viewer would otherwise move its centre to each tap)
   viewer.setAttribute("disable-tap", "");
-  viewer.setAttribute("min-camera-orbit", `auto auto ${0.03 * Math.max(size.x, size.y, size.z)}m`);
-  viewer.setAttribute("min-field-of-view", "4deg");
   startFov = viewer.getFieldOfView();
   viewer.classList.add("picking");
   drawState();
@@ -130,6 +127,13 @@ function keepCamera(src) {
   viewer.addEventListener("load", () => viewer.jumpCameraToGoal(), { once: true });
   viewer.setAttribute("src", src);
 }
+
+// Zoom (the wheel, a pinch, ＋) can come close enough to see small parts, on every model.
+viewer.setAttribute("min-field-of-view", "4deg");
+viewer.addEventListener("load", () => {
+  const size = viewer.getDimensions();
+  viewer.setAttribute("min-camera-orbit", `auto auto ${0.03 * Math.max(size.x, size.y, size.z)}m`);
+});
 
 // Which way the camera looks: from the target out to the camera (the server only needs the line).
 function viewLine() {
@@ -175,6 +179,29 @@ function aimAt(press) {
   viewer.cameraTarget = `${p.x}m ${p.y}m ${p.z}m`;
   state.textContent = "Aimed there: zoom with ＋ (or pinch, or scroll).";
 }
+
+// While picking, the wheel zooms towards the spot under the mouse, which stays where it is (the
+// viewer's own wheel zoom goes towards the middle of the view, and small parts slide away).
+viewer.addEventListener("wheel", (e) => {
+  if (!on) return;
+  e.preventDefault();
+  e.stopPropagation(); // before it reaches the viewer's own handler
+  const lines = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1;
+  const step = Math.max(-200, Math.min(200, e.deltaY * lines));
+  const { theta, phi, radius } = viewer.getCameraOrbit();
+  const size = viewer.getDimensions();
+  const least = 0.03 * Math.max(size.x, size.y, size.z);
+  const most = 4 * Math.max(size.x, size.y, size.z);
+  const f = Math.min(most, Math.max(least, radius * Math.exp(step * 0.002))) / radius;
+  if (Math.abs(f - 1) < 1e-4) return;
+  const t = viewer.getCameraTarget();
+  const hit = viewer.positionAndNormalFromPoint(e.clientX, e.clientY);
+  const p = hit ? hit.position : t;
+  // move the camera and its target towards p by f: what's under the mouse stays there
+  viewer.cameraTarget = `${p.x + (t.x - p.x) * f}m ${p.y + (t.y - p.y) * f}m ${p.z + (t.z - p.z) * f}m`;
+  viewer.cameraOrbit = `${theta}rad ${phi}rad ${radius * f}m`;
+  viewer.jumpCameraToGoal();
+}, { capture: true, passive: false });
 
 function zoom(steps) {
   if (!on) return;

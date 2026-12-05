@@ -26,7 +26,8 @@ another in `server/settings.local.json`). Its models are in trellis-mac's
 picture of itself (a rectangle seen from both sides), saved as a new version; the rest of the
 model stays as it was. A fence's two chains: 198,534 → 115,963 triangles. "Change flat parts" on
 a flattened version shows its flat parts picked again: tap one to bring it back. While picking,
-＋/− zoom, and holding a finger on a spot aims the zoom there.
+＋/− zoom, holding a finger on a spot aims the zoom there, and the mouse wheel zooms towards the
+mouse. Small loose bits left behind are removed.
 
 | API | |
 |---|---|
