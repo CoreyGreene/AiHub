@@ -197,6 +197,9 @@ model-viewer { display: block; width: 100%; height: min(70vh, 560px); --poster-c
 model-viewer.picking { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 12px; cursor: crosshair; }
 .flatten-box { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--accent); border-radius: 12px; background: var(--note-bg); }
 .flatten-box p { margin: 0; }
+.zoom-row { display: grid; grid-template-columns: 1fr 1fr 2fr; gap: 8px; }
+.zoom-row .button { font-size: 1.2rem; }
+.zoom-row #flatten-zoom-reset { font-size: 0.9rem; }
 .viewer-note {
   position: absolute;
   inset: 0;

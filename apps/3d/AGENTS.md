@@ -59,6 +59,12 @@ texture tools and `local-model/`, which holds the models): see trellis-mac's
   filled cube grid), on one plane (RANSAC near the tap), only the area around the tap (tubes running
   off it are left), plus crumbs inside. Each tap writes a preview GLB (`.pick-<version>.glb` in the
   model's folder) with the picked faces as a bright mesh. Settings at the top of `parts_worker.py`.
+  A flattened version keeps `from` and `seeds` (the taps: point + line of sight). "Change flat parts"
+  reopens it on `from` with those seeds picked; Save flattens `from` again with the new seeds and
+  puts the result in that version's place (`replace`), so a part can be brought back. Older ones
+  without `seeds`, or whose `from` was deleted, are flattened further as they are. While picking,
+  the viewer's tap-to-recenter is off (taps pick), it may come much closer (`min-camera-orbit`,
+  `min-field-of-view`), ＋/− zoom, and a held finger aims the zoom (camera target to that spot).
 - **Bulk:** `/api/browse` shows folders inside the allowed ones (settings `folders`,
   set per machine in `settings.local.json`); `/api/bulk` makes a model per picture,
   named from the file name, skipping names already in the library.

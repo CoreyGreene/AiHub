@@ -152,6 +152,7 @@ class Pick(BaseModel):
     seeds: list[list[float]] = []
     tap: list[float] | None = None
     view: list[float] | None = None
+    replace: str = ""  # Flatten: the flattened version this changes (else a new version is added)
 
 
 def _flat_source(slug: str, version: str):
@@ -183,7 +184,7 @@ def stop_picking(slug: str, version: str) -> dict:
 
 @app.post("/api/models/{slug}/versions/{version}/flatten")
 def flatten(slug: str, version: str, req: Pick) -> dict:
-    """The picked parts made flat, saved as a new version."""
+    """The picked parts of version made flat: a new version, or req.replace changed."""
     if not req.seeds:
         raise HTTPException(400, "Tap a part to pick it first.")
     source, glb, out = _flat_source(slug, version)
@@ -191,7 +192,7 @@ def flatten(slug: str, version: str, req: Pick) -> dict:
     try:
         answer = parts.ask("flatten", glb=str(glb), seeds=req.seeds, out=str(out))
         made = library.add_flat_version(slug, source, out, answer["faces"], answer["cards"],
-                                        round(time.time() - started, 1))
+                                        round(time.time() - started, 1), req.seeds, req.replace)
     except (parts.PartsError, library.LibraryError) as err:
         raise HTTPException(400, str(err))
     finally:

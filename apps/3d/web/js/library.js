@@ -192,7 +192,9 @@ function showChosen() {
       : "This version is still being made. It appears here when it's done.";
   }
   compareWith(model.name, ready ? v.url : "");
-  flattenFor(model.slug, v?.id, ready ? v.url : "", (made) => {
+  // a flattened version can be picked again on its source, if both are there
+  const source = v?.seeds && model.versions.find((x) => x.id === v.from && x.status === "done");
+  flattenFor(model.slug, v, source, (made) => {
     chosen = made;
     openModel(model.slug, made);
   });

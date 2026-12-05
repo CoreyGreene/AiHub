@@ -122,16 +122,26 @@ def flat_version(slug: str, source_id: str) -> tuple[dict, Path, Path]:
     return source, folder / f"{source_id}.glb", folder / f"{uuid.uuid4().hex[:12]}.glb"
 
 
-def add_flat_version(slug: str, source: dict, glb: Path, faces: int, cards: int, seconds: float) -> dict:
-    """The flattened copy of source, as a new version (newest last), made from the same picture."""
+def add_flat_version(slug: str, source: dict, glb: Path, faces: int, cards: int, seconds: float,
+                     seeds: list, replace: str = "") -> dict:
+    """The flattened copy of source, made from the same picture: a new version (newest last), or in
+    the place of replace (a flattened version being changed). It keeps its source and the taps that
+    picked its parts (seeds), so its parts can be picked again and brought back."""
     with _lock:
         data = _read(slug)
         if data is None:
             glb.unlink(missing_ok=True)
             raise LibraryError("That model isn't there any more.")
         version = {"id": glb.stem, "picture": source["picture"], "seed": source["seed"], "created": time.time(),
-                   "status": "done", "seconds": seconds, "faces": faces, "from": source["id"], "flat": cards}
-        data["versions"].append(version)
+                   "status": "done", "seconds": seconds, "faces": faces, "from": source["id"], "flat": cards,
+                   "seeds": seeds}
+        place = next((i for i, v in enumerate(data["versions"]) if v["id"] == replace), None) if replace else None
+        if place is None:
+            data["versions"].append(version)
+        else:
+            data["versions"][place] = version
+            (root() / slug / f"{replace}.glb").unlink(missing_ok=True)
+            (root() / slug / f".pick-{replace}.glb").unlink(missing_ok=True)
         _write(slug, data)
     return version
 

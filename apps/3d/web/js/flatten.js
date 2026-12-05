@@ -1,33 +1,58 @@
 // Flatten parts: on a model's page, tap thin parts (a chain, a wire side) to pick them, then
 // Flatten swaps each for a flat see-through picture of itself, saved as a new version.
 // The server finds the whole part from one tap; the viewer shows the picked parts bright.
+//
+// A flattened version remembers its source and the taps that picked its parts (seeds). Opening
+// it again shows its source with those parts picked: tap one to bring it back, tap others to add
+// them, and Save changes that version.
 
 import { api, postJson, showError } from "./api.js";
 
 const viewer = document.getElementById("viewer");
 const openButton = document.getElementById("flatten-open");
 const box = document.getElementById("flatten-box");
+const help = document.getElementById("flatten-help");
 const state = document.getElementById("flatten-state");
 const go = document.getElementById("flatten-go");
 const cancel = document.getElementById("flatten-cancel");
 const error = document.getElementById("flatten-error");
+const zoomIn = document.getElementById("flatten-zoom-in");
+const zoomOut = document.getElementById("flatten-zoom-out");
+const zoomReset = document.getElementById("flatten-zoom-reset");
 
-let on = null; // { slug, version, url, seeds, picked, faces, done(newVersion) } while picking
+// While picking: { slug, base (the version picked on), url (the shown version's file),
+// editing (the flattened version being changed, or ""), seeds, picked, faces, done(version) }
+let on = null;
 let working = false;
-let down = null; // where a press started, to tell a tap from turning the model
-
-const base = (slug, version) => `api/models/${encodeURIComponent(slug)}/versions/${version}`;
-
+let down = null; // where a press started, to tell a tap from turning the model (and a hold)
+let holdTimer = null;
+let startFov = 0;
 let lastSlug = ""; // the model the camera's kept view belongs to
 
-// Show the button for this version (called whenever the shown version changes).
-export function flattenFor(slug, version, url, done) {
-  if (on && on.slug === slug && on.version === version) return; // the page redrew: keep picking
+const route = (slug, version) => `api/models/${encodeURIComponent(slug)}/versions/${version}`;
+
+const HELP_NEW = "Tap a thin part (a chain, a wire side) to pick it; tap it again to drop it. "
+  + "Look at it from the front first. Each part becomes one flat picture of itself, in a new version.";
+const HELP_EDIT = "Its flat parts are shown bright, as they were before. Tap one to bring it back; "
+  + "tap other parts to make them flat too. Save changes this version.";
+
+// Show the button for this version (called whenever the shown version changes). base: the
+// version it was flattened from, when it can be picked again there.
+export function flattenFor(slug, version, base, done) {
+  if (on && on.slug === slug && on.url === version?.url) return; // the page redrew: keep picking
   stopFlatten();
   if (slug !== lastSlug) freeCamera(); // another model: its own start view
   lastSlug = slug;
-  openButton.hidden = !url;
-  openButton.onclick = () => start({ slug, version, url, seeds: [], picked: 0, faces: 0, done });
+  const ready = version?.status === "done";
+  openButton.hidden = !ready;
+  if (!ready) return;
+  const editing = Boolean(base);
+  openButton.textContent = editing ? "Change flat parts" : "Flatten parts";
+  openButton.onclick = () => start({
+    slug, url: version.url, done, picked: 0, faces: 0,
+    base: editing ? base.id : version.id, editing: editing ? version.id : "",
+    seeds: editing ? version.seeds : [],
+  });
 }
 
 export function stopFlatten(leaving = false) {
@@ -36,20 +61,27 @@ export function stopFlatten(leaving = false) {
     lastSlug = "";
   }
   if (!on) return;
-  const { slug, version, url } = on;
+  const { slug, base, url } = on;
+  close();
+  if (viewer.getAttribute("src") !== url) keepCamera(url);
+  api(route(slug, base) + "/pick", { method: "DELETE" }).catch(() => {});
+}
+
+function close() {
   on = null;
   box.hidden = true;
   openButton.hidden = false;
   viewer.classList.remove("picking");
   viewer.setAttribute("auto-rotate", "");
-  if (viewer.getAttribute("src") !== url) keepCamera(url);
-  api(base(slug, version) + "/pick", { method: "DELETE" }).catch(() => {});
+  for (const name of ["disable-tap", "min-camera-orbit", "min-field-of-view", "field-of-view"]) viewer.removeAttribute(name);
 }
 
 function start(picking) {
   on = picking;
   box.hidden = false;
   openButton.hidden = true;
+  help.textContent = picking.editing ? HELP_EDIT : HELP_NEW;
+  go.textContent = picking.editing ? "Save" : "Flatten";
   showError(error, null);
   viewer.removeAttribute("auto-rotate");
   // the auto-spin turns the model itself; undo it (and turn the camera instead, so the view stays)
@@ -61,30 +93,40 @@ function start(picking) {
     viewer.cameraOrbit = `${orbit.theta - spin}rad ${orbit.phi}rad ${orbit.radius}m`;
     viewer.jumpCameraToGoal();
   }
+  // taps pick (the viewer would otherwise move its centre to each tap); and let it come much closer
+  const size = viewer.getDimensions();
+  viewer.setAttribute("disable-tap", "");
+  viewer.setAttribute("min-camera-orbit", `auto auto ${0.03 * Math.max(size.x, size.y, size.z)}m`);
+  viewer.setAttribute("min-field-of-view", "4deg");
+  startFov = viewer.getFieldOfView();
   viewer.classList.add("picking");
   drawState();
+  if (picking.editing) tap(null); // show its source with its parts picked
 }
 
 function drawState() {
   const n = on.seeds.length;
   state.textContent = working ? "Finding the part…"
     : n ? `${n} part${n === 1 ? "" : "s"} picked: ${on.picked.toLocaleString()} of ${on.faces.toLocaleString()} triangles become flat.`
+    : on.editing ? "Nothing picked: to bring every part back, delete this version instead."
     : "Nothing picked yet.";
   go.disabled = working || !n;
   cancel.disabled = working;
 }
 
 function freeCamera() {
-  for (const name of ["camera-orbit", "camera-target"]) viewer.removeAttribute(name);
+  for (const name of ["camera-orbit", "camera-target", "field-of-view"]) viewer.removeAttribute(name);
 }
 
 // A new model in the viewer without the camera jumping back to the start (kept while on this model).
 function keepCamera(src) {
   const orbit = viewer.getCameraOrbit();
   const target = viewer.getCameraTarget();
+  const fov = viewer.getFieldOfView();
   // set as the goal before the swap, so the new model opens where the old one was looked at
   viewer.setAttribute("camera-orbit", `${orbit.theta}rad ${orbit.phi}rad ${orbit.radius}m`);
   viewer.setAttribute("camera-target", `${target.x}m ${target.y}m ${target.z}m`);
+  if (on && fov < startFov - 0.1) viewer.setAttribute("field-of-view", `${fov}deg`); // zoomed in
   viewer.addEventListener("load", () => viewer.jumpCameraToGoal(), { once: true });
   viewer.setAttribute("src", src);
 }
@@ -95,20 +137,59 @@ function viewLine() {
   return [Math.sin(phi) * Math.sin(theta), Math.cos(phi), Math.sin(phi) * Math.cos(theta)];
 }
 
+// ---------- taps, and holding a finger down to aim the zoom ----------
+
 viewer.addEventListener("pointerdown", (e) => {
-  down = on ? { x: e.clientX, y: e.clientY, t: Date.now() } : null;
+  clearTimeout(holdTimer);
+  if (!on || !e.isPrimary) return (down = null);
+  down = { x: e.clientX, y: e.clientY, t: Date.now(), held: false };
+  holdTimer = setTimeout(() => aimAt(down), 500);
+});
+
+viewer.addEventListener("pointermove", (e) => {
+  if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 8) clearTimeout(holdTimer);
 });
 
 viewer.addEventListener("pointerup", async (e) => {
-  if (!on || !down || working) return;
+  clearTimeout(holdTimer);
+  if (!on || !down || working || down.held) return;
   const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
-  if (moved > 8 || Date.now() - down.t > 600) return; // that was turning the model
+  if (moved > 8 || Date.now() - down.t > 500) return; // that was turning the model
   const hit = hitNear(e.clientX, e.clientY);
   if (!hit) {
     state.textContent = "That missed the model: tap on (or right beside) the part.";
     return;
   }
   await tap([hit.position.x, hit.position.y, hit.position.z]);
+});
+
+viewer.addEventListener("pointercancel", () => clearTimeout(holdTimer));
+
+// A finger held still: the view turns to centre that spot, and zoom goes towards it.
+function aimAt(press) {
+  if (!on || !press) return;
+  press.held = true;
+  const hit = hitNear(press.x, press.y);
+  if (!hit) return;
+  const p = hit.position;
+  viewer.cameraTarget = `${p.x}m ${p.y}m ${p.z}m`;
+  state.textContent = "Aimed there: zoom with ＋ (or pinch, or scroll).";
+}
+
+function zoom(steps) {
+  if (!on) return;
+  viewer.zoom(steps);
+}
+
+zoomIn.addEventListener("click", () => zoom(6));
+zoomOut.addEventListener("click", () => zoom(-6));
+zoomReset.addEventListener("click", () => {
+  if (!on) return;
+  viewer.removeAttribute("field-of-view");
+  viewer.cameraTarget = "auto auto auto";
+  const { theta, phi } = viewer.getCameraOrbit();
+  viewer.cameraOrbit = `${theta}rad ${phi}rad auto`;
+  viewer.fieldOfView = "auto";
 });
 
 // The model under the fingertip: of every spot within it, the one nearest the camera (a tap
@@ -136,17 +217,19 @@ function hitNear(x, y) {
   return null;
 }
 
+// A tap at point (or none: just show the picked parts) → the parts picked now, and the preview.
 async function tap(point) {
   working = true;
   showError(error, null);
   drawState();
   const picking = on;
   try {
-    const data = await postJson(base(picking.slug, picking.version) + "/pick",
+    const data = await postJson(route(picking.slug, picking.base) + "/pick",
       { seeds: picking.seeds, tap: point, view: viewLine() });
     if (on !== picking) return; // cancelled meanwhile
     Object.assign(picking, { seeds: data.seeds, picked: data.picked, faces: data.faces });
-    keepCamera(data.seeds.length ? data.preview : picking.url);
+    // nothing picked on a new flatten: the version as it is; else the preview (picked parts bright)
+    keepCamera(data.seeds.length || picking.editing ? data.preview : picking.url);
   } catch (err) {
     showError(error, err);
   } finally {
@@ -159,14 +242,12 @@ go.addEventListener("click", async () => {
   if (!on || !on.seeds.length) return;
   const picking = on;
   working = true;
-  state.textContent = "Flattening…";
+  state.textContent = picking.editing ? "Saving…" : "Flattening…";
   go.disabled = cancel.disabled = true;
   try {
-    const data = await postJson(base(picking.slug, picking.version) + "/flatten", { seeds: picking.seeds });
-    on = null;
-    box.hidden = true;
-    viewer.classList.remove("picking");
-    viewer.setAttribute("auto-rotate", "");
+    const data = await postJson(route(picking.slug, picking.base) + "/flatten",
+      { seeds: picking.seeds, replace: picking.editing });
+    close();
     picking.done(data.version);
   } catch (err) {
     showError(error, err);
@@ -176,4 +257,4 @@ go.addEventListener("click", async () => {
   }
 });
 
-cancel.addEventListener("click", stopFlatten);
+cancel.addEventListener("click", () => stopFlatten());

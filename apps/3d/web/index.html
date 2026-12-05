@@ -108,8 +108,13 @@
       </div>
       <button id="flatten-open" type="button" class="button wide" hidden>Flatten parts</button>
       <div id="flatten-box" class="flatten-box" hidden>
-        <p class="small">Tap a thin part (a chain, a wire side) to pick it; tap it again to drop it.
-          Look at it from the front first. Each part becomes one flat picture of itself, in a new version.</p>
+        <p id="flatten-help" class="small"></p>
+        <div class="zoom-row">
+          <button id="flatten-zoom-out" type="button" class="button small-button" aria-label="Zoom out">−</button>
+          <button id="flatten-zoom-in" type="button" class="button small-button" aria-label="Zoom in">＋</button>
+          <button id="flatten-zoom-reset" type="button" class="button small-button">Whole model</button>
+        </div>
+        <p class="muted small">To zoom into a small spot, hold a finger on it (or the mouse button) until it moves to the middle, then ＋.</p>
         <p id="flatten-state" class="muted small">Nothing picked yet.</p>
         <div class="actions">
           <button id="flatten-go" type="button" class="primary" disabled>Flatten</button>
