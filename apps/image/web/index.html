@@ -142,6 +142,11 @@
       <a href="#library" id="library-back" class="link-button back-link" hidden>← All characters</a>
       <div class="library-head">
         <h2 id="library-title">Library</h2>
+        <!-- The list of characters (or items: any name that starts with the word "Item"): search by name, beside the title. -->
+        <div id="library-filter" class="library-filter" hidden>
+          <input id="library-search" class="text-input" type="search" placeholder="Search characters"
+                 aria-label="Search by name" autocomplete="off" enterkeyhint="search">
+        </div>
         <div id="library-layout" class="layout-toggle" role="group" aria-label="Library tools" hidden>
           <button type="button" class="icon-button" data-layout="thumbs" aria-label="Small pictures">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/></svg>
@@ -156,11 +161,6 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M7.5 12.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
         </div>
-      </div>
-      <!-- The list of characters (or items: any name that starts with the word "Item"): search by name. -->
-      <div id="library-filter" class="library-filter" hidden>
-        <input id="library-search" class="text-input" type="search" placeholder="Search characters"
-               aria-label="Search by name" autocomplete="off" enterkeyhint="search">
       </div>
       <p id="library-count" class="muted" hidden></p>
       <div id="library-list" class="library-grid">

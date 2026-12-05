@@ -918,6 +918,7 @@ button, .button, a, input, select, textarea, label, .viewer { touch-action: mani
   .exp-compare img { width: 220px; height: 220px; }
 }
 
-/* Library: the search box over the characters (or items). */
-.library-filter { display: grid; gap: 10px; margin: 12px 0 16px; }
+/* Library: the search box beside the title, over the characters (or items). */
+.library-filter { flex: 1; max-width: 420px; margin-left: auto; }
+.library-head:has(.library-filter:not([hidden])) { margin-bottom: 16px; }
 .library-filter[hidden] { display: none; }
