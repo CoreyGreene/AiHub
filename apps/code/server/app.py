@@ -152,9 +152,10 @@ async def task_pickup(task_id: str, request: Request) -> dict:
 
 
 @app.post("/api/tasks-go")
-async def task_go() -> dict:
-    """Work through the tasks still to do, one after another."""
-    return _tasks(tasks.go)
+async def task_go(force: bool = False) -> dict:
+    """Work through the tasks still to do, one after another. If the loop check's judge won't fit beside a task's
+    model, nothing starts and "room" says why (force: start anyway)."""
+    return _tasks(tasks.go, force)
 
 
 @app.post("/api/tasks-stop")

@@ -77,6 +77,10 @@
   "loop_judge_thinking": "short",
   "_loop_judge_gap": "The fewest tokens the working model writes between two second opinions. A line that keeps coming up sooner waits for its check (it isn't cut meanwhile). The judge sees its own earlier verdicts, so there's no limit on how many.",
   "loop_judge_gap": 1000,
+  "_loop_check_after": "No loop check before this share of a task's time limit has gone (at least 3 minutes): 0.2 of a 45-minute task is 9 minutes. A line that keeps coming up before then starts counting again. The check for the same few lines over and over still works at any time. 0: from the start.",
+  "loop_check_after": 0.2,
+  "_loop_alone_after": "With no judge to ask (not loaded, no room, no clear answer), the line count alone can't call a loop before this share of the time limit (at least 5 minutes): 0.4 of a 45-minute task is 18 minutes. 0: at any time.",
+  "loop_alone_after": 0.4,
 
   "_context_tokens": "How long one conversation may get (about, in tokens) before Code AI makes room: tool results older than the newest context_keep are cleared, each left as one line saying what it was, and old thinking is cut to its end. The model reads the shorter conversation through once, then carries on. 0 = never (a long story then gets slower and slower).",
   "context_tokens": 80000,

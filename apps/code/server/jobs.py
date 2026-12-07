@@ -1834,6 +1834,12 @@ def _talk(job_id, job, m, messages, definitions, state, has_editor, deadline, ca
                 job["seconds"] = round(now - state["started"], 1)
                 spent = state["writing"] + now - first
                 job["per_second"] = round(state["count"] / spent, 1) if spent > 0 else 0
+            if loop.get("suspect") and _too_early(job, "loop_check_after", 3):
+                # too early in the task to wonder whether it's going round in circles (the user, 2026-12-06: Qwen 4 on
+                # a 45-minute task was cut off 5 minutes in, while it read the code it was about to change): the line
+                # starts counting again
+                lines.pop(loop["suspect"][0], None)
+                loop["suspect"] = None
             if loop.get("suspect") and state["count"] >= loop.get("next_check", 0):
                 # a line over and over: a second opinion, at most one per loop_judge_gap tokens (sooner, the line
                 # waits: it isn't cut). It's waiting meanwhile, so the clock and its speed leave that time out.
@@ -2346,6 +2352,14 @@ def _loop_question(line: str, prompt: str, recent: str, steps: list[dict], began
         "keeps repeating). For example: PROGRESS: it found where the speed is reset.")
 
 
+def _too_early(job: dict, setting: str, least: float) -> bool:
+    """Still in the first part of the task: less than the setting's share of its time limit gone (at least `least`
+    minutes), so a big task gets longer before its thinking is suspected of going round in circles."""
+    share = float(settings.get().get(setting) or 0)
+    wait = max(least, share * float(job.get("limit") or RESCUE_MINUTES)) if share > 0 else 0
+    return bool(job.get("began")) and time.time() - job["began"] < wait * 60
+
+
 def _second_opinion(job_id: str, job: dict, loop: dict, lines: dict, state: dict) -> float:
     """A line of its thinking kept coming up (see _watch_loop): is it going round in circles? The line count alone
     took a model working hard on one line of code for a loop (2026-11-29), so a second model (settings' loop_judge, a
@@ -2411,18 +2425,27 @@ def _second_opinion(job_id: str, job: dict, loop: dict, lines: dict, state: dict
         except models.ModelError as err:
             why = f"{jm['name']} couldn't answer ({err})"
         loop["next_check"] = state["count"] + int(s.get("loop_judge_gap") or 0)
-    making = verdict == "progress"
+    # with no verdict (no judge, or no clear answer) the line count decides, but not before loop_alone_after of the
+    # task's time (the user, 2026-12-06: both "loops" that night were lines of code it was working on, called by the
+    # count alone)
+    early = not verdict and _too_early(job, "loop_alone_after", 5)
+    if early:
+        why += "; too early in the task for the line count alone to call it a loop"
+    making = verdict == "progress" or early
     with _lock:
         job["loop_checks"].append({
             "n": len(job["loop_checks"]) + 1, "time": time.time(),
             "minutes": round((time.time() - (job["began"] or began)) / 60, 1),
             "tokens": state["count"], "steps_at": len(job["steps"]), "line": line[:300],
-            "by": judge if verdict else "line count", "verdict": verdict, "reason": reason,
+            "by": judge if verdict else "line count", "verdict": verdict, "early": early, "reason": reason,
             "why": why, "judge_thinking": notes[-4000:], "seconds": round(time.time() - began, 1)})
         job["steps"].append({"tool": "loop_check", "arguments": {"line": line[:200]}, "ok": making,
-                             "summary": f"{'making progress' if making else 'going round in circles'}: {why}"
+                             "summary": f"{'carrying on' if early else 'making progress' if making else 'going round in circles'}: {why}"
                                         + (f" ({reason})" if reason else "")})
-    if making:
+    if early:
+        lines.pop(norm, None)   # (it may still come back: counted again from nothing)
+        _update(job_id, message=f"A thought kept coming up, but {why}. It carries on.")
+    elif making:
         loop["cleared"].add(norm)
         lines.pop(norm, None)
         _update(job_id, message=f"A thought kept coming up, but {why}" + (f": {reason}" if reason else "")

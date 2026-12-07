@@ -292,7 +292,25 @@ $("tasks-clear-all").addEventListener("click", async () => {
   b.classList.remove("sure");
   await act(async () => { for (const id of removable) await api(`api/tasks/${id}`, "DELETE"); });
 });
-$("tasks-go").addEventListener("click", () => act(() => api("api/tasks-go", "POST")));
+// Go: if the loop check's judge can't be in memory beside a task's model, nothing starts and the pop-up says why,
+// with the numbers (server/tasks.py go's "room"); Start anyway goes without it.
+$("tasks-go").addEventListener("click", () => act(async () => {
+  const data = await api("api/tasks-go", "POST");
+  if (data.room && !data.room.fits) showRoom(data.room);
+}));
+$("room-cancel").addEventListener("click", () => $("room-dialog").close());
+$("room-go").addEventListener("click", () => {
+  $("room-dialog").close();
+  act(() => api("api/tasks-go?force=true", "POST"));
+});
+
+function showRoom(r) {
+  const sizes = Object.entries(r.sizes).map(([name, gb]) => `${name} ${gb} GB`).join(" + ");
+  $("room-text").textContent =
+    `${r.judge} can't be loaded beside ${r.worker}. They need ${r.need_gb} GB (${sizes} + ` +
+    `${r.headroom_gb} GB headroom), and ${r.have_gb} GB can be had (${r.free_gb} GB free now, plus what's loaded).`;
+  $("room-dialog").showModal();
+}
 $("tasks-stop").addEventListener("click", () => act(() => api("api/tasks-stop", "POST")));
 
 // ---------- the pop-up: a task set up like an Ask question ----------

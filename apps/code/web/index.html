@@ -586,6 +586,20 @@
     </form>
   </dialog>
 
+  <!-- Go, when the loop check's judge can't be in memory beside a task's model (tasks.go's "room") -->
+  <dialog id="room-dialog" class="picker task-dialog">
+    <div class="picker-head">
+      <strong>No room for the loop check's judge</strong>
+    </div>
+    <p id="room-text"></p>
+    <p class="muted small">Without it, the loop check goes by the line count alone, and only later in each task. Close
+      something, or lower headroom_gb, and press Go again; or start anyway.</p>
+    <div class="task-dialog-actions">
+      <button id="room-cancel" type="button" class="button">Cancel</button>
+      <button id="room-go" type="button" class="primary">Start anyway</button>
+    </div>
+  </dialog>
+
   <dialog id="pickup-dialog" class="picker task-dialog">
     <form id="pickup-form" method="dialog" novalidate>
       <div class="picker-head">

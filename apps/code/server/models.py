@@ -27,6 +27,7 @@ _load_lock = threading.Lock()  # one load at a time (the queue's worker, Talk's 
 _servers: dict[str, dict] = {}  # model id -> {proc, port, state (loading / ready), used (time), busy (streams)}
 _keep = {"id": None, "until": 0.0}  # a model held in memory for Talk while it renews the hold (keep())
 _queue = {"id": None}  # the model the queue's tasks use (ensure(queue=True)): let go of last, for others
+_judge = {"id": None}  # the loop check's judge, held beside the queue's model while the queue runs (hold_judge)
 _sizes: dict[str, int] = {}
 
 
@@ -188,7 +189,7 @@ def _ensure(model_id: str, on_stage, queue: bool = False) -> None:
         # the queue works with one model at a time: its last one (research, then work) is let go, unless Talk holds it
         last = _queue["id"]
         _queue["id"] = model_id
-        if last and last != model_id and last != held and not _busy(last):
+        if last and last != model_id and last != held and last != _judge["id"] and not _busy(last):
             _stop(last)
     if is_ready(model_id):
         with _lock:
@@ -197,7 +198,8 @@ def _ensure(model_id: str, on_stage, queue: bool = False) -> None:
     _stop(model_id)  # one that stopped, or never finished loading
     # The others stay loaded beside it while it fits (2026-11-29: Finder's notes asked for Gemma 26B a second after a
     # task loaded Gemma 31B, and the old rule, one model at a time, let go of the task's: it failed with 60 GB free).
-    # When it doesn't fit: models nothing is using first, then Talk's, the queue's and one answering last.
+    # When it doesn't fit: models nothing is using first, then the loop judge, Talk's, the queue's and one answering
+    # last.
     for other in sorted((i for i in loaded_ids() if i != model_id), key=lambda i: _keep_rank(i, held)):
         if fits(model_id):
             break
@@ -214,7 +216,28 @@ def _keep_rank(model_id: str, held: str | None) -> tuple:
     """The order models are let go of to make room: the lowest first (then the one used longest ago)."""
     with _lock:
         used = _servers[model_id]["used"] if model_id in _servers else 0.0
-    return (_busy(model_id), model_id == _queue["id"], model_id == held, used)
+    return (_busy(model_id), model_id == _queue["id"], model_id == held, model_id == _judge["id"], used)
+
+
+def hold_judge(model_id: str | None) -> None:
+    """While the queue runs (tasks._run), the loop check's judge stays loaded beside the working model: let go of
+    after other unused models when room is needed, and not when the queue moves on to another model (the user,
+    2026-12-06: the judge loaded only when a check came, and by then there was often no room for it). None: no hold."""
+    _judge["id"] = model_id or None
+
+
+def room_for(ids: list[str]) -> dict:
+    """Would these models all be in memory together with headroom_gb free, letting go of any other model for them?
+    What's had: memory free now plus every loaded model's (each is either one of these or could be let go); what's
+    needed: their sizes plus the headroom. {fits, have_gb, need_gb, free_gb, headroom_gb, sizes: {name: GB}}."""
+    ids = [i for i in dict.fromkeys(ids) if i and settings.model(i)]
+    free = free_bytes()
+    have = free + sum(size(i) for i in loaded_ids())
+    headroom = settings.get()["headroom_gb"]
+    need = sum(size(i) for i in ids) + headroom * GB
+    gb = lambda b: round(b / GB, 1)
+    return {"fits": have >= need, "have_gb": gb(have), "need_gb": gb(need), "free_gb": gb(free),
+            "headroom_gb": headroom, "sizes": {settings.model(i)["name"]: gb(size(i)) for i in ids}}
 
 
 def _start(model_id: str, m: dict, on_stage) -> None:

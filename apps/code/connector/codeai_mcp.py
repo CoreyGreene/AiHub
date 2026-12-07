@@ -306,8 +306,15 @@ def tasks_list() -> str:
     return head + "\n" + "\n".join(_task_line(n, t) for n, t in enumerate(data["tasks"], 1))
 
 
-def tasks_go() -> str:
-    data = api("POST", "/api/tasks-go")
+def tasks_go(force: bool = False) -> str:
+    data = api("POST", "/api/tasks-go" + ("?force=true" if force else ""))
+    room = data.get("room")
+    if room and not room["fits"]:
+        sizes = " + ".join(f"{name} {gb} GB" for name, gb in room["sizes"].items())
+        return (f"Not started: {room['judge']} (the loop check's judge) can't be loaded beside {room['worker']}. They "
+                f"need {room['need_gb']} GB ({sizes} + {room['headroom_gb']} GB headroom), and {room['have_gb']} GB can "
+                f"be had ({room['free_gb']} GB free now, plus what's loaded). Tell the user; codeai_tasks_go with force "
+                "true starts it anyway (its loop checks then go by the line count alone, and only later in each task).")
     left = sum(1 for t in data["tasks"] if t["state"] == "queued")
     return f"The Task queue is working: {left} task{'s' if left != 1 else ''} to do after the current one." \
         if data["running"] else "Nothing started."
@@ -480,8 +487,11 @@ TOOLS = [
                     "where it works, its plan's progress, and its conversation id (codeai_history shows the answer).",
      "inputSchema": {"type": "object", "properties": {}}},
     {"name": "codeai_tasks_go", "function": tasks_go,
-     "description": "Start the Task queue: it works through the queued tasks one after another.",
-     "inputSchema": {"type": "object", "properties": {}}},
+     "description": "Start the Task queue: it works through the queued tasks one after another. If the loop check's "
+                    "judge can't be loaded beside a task's model, it doesn't start and says why: tell the user, and "
+                    "start it with force only if they say so.",
+     "inputSchema": {"type": "object", "properties": {
+         "force": {"type": "boolean", "description": "Start even when the loop check's judge won't fit (default false)."}}}},
     {"name": "codeai_tasks_stop", "function": tasks_stop,
      "description": "Stop the Task queue: the task being worked on stops, and the next doesn't start.",
      "inputSchema": {"type": "object", "properties": {}}},

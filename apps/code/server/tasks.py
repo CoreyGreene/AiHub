@@ -18,7 +18,7 @@ import threading
 import time
 import uuid
 
-from . import asking, history, jobs, settings, worktrees
+from . import asking, history, jobs, models, settings, worktrees
 
 FIELDS = {"prompt": "", "model": "", "thinking": "", "limit_minutes": 20, "folder": "", "worktree": False,
           "worktree_name": "", "can_edit": True, "can_run": True, "plan_first": False, "build_check": True,
@@ -303,16 +303,61 @@ def _running() -> bool:
     return thread is not None and thread.is_alive()
 
 
-def go() -> dict:
+def go(force: bool = False) -> dict:
+    """Start working through the tasks. First the loop check's judge: if it can't be in memory beside a queued task's
+    model (room_for), nothing starts and the listing comes back with "room" saying why, for the page's pop-up (or
+    codeai_tasks_go's answer) to ask; force: start anyway (its loop checks then go by the line count alone)."""
     with _lock:
         _load()
-        if not any(t["state"] == "queued" for t in _tasks):
+        queued = [t for t in _tasks if t["state"] == "queued"]
+        if not queued:
             raise TaskError("Nothing to do: every task is done (Run again puts one back).")
+        if _running():
+            return listing()
+    room = None if force else _judge_room(queued)
+    if room and not room["fits"]:
+        return {**listing(), "room": room}
+    with _lock:
         if not _running():
             _runner["stop"] = False
             _runner["thread"] = threading.Thread(target=_run, daemon=True)
             _runner["thread"].start()
     return listing()
+
+
+def _judge() -> str:
+    judge = str(settings.get().get("loop_judge") or "")
+    return judge if settings.model(judge) else ""
+
+
+def _worker(task: dict) -> str:
+    return task.get("model") or (settings.models() or [{}])[0].get("id", "")
+
+
+def _judge_room(queued: list[dict]) -> dict | None:
+    """The first queued task's model (or research model) that the judge won't fit beside, with the numbers
+    (models.room_for, and "worker" and "judge" by name); else the last fit checked; None when there's no judge or
+    every task's model is the judge."""
+    judge = _judge()
+    last = None
+    for model_id in dict.fromkeys(m for t in queued for m in (t.get("research_model"), _worker(t)) if m):
+        if not judge or model_id == judge:
+            continue
+        last = {**models.room_for([model_id, judge]), "worker": settings.model(model_id)["name"],
+                "judge": settings.model(judge)["name"]}
+        if not last["fits"]:
+            return last
+    return last
+
+
+def _load_judge(task_id: str, worker: str, judge: str) -> None:
+    """Once the task's model has loaded, the judge beside it (models.beside: only if it fits), so it's there when
+    a loop check comes instead of being loaded then. Gives up when the queue moves on or stops."""
+    while _runner["current"] == task_id and not _runner["stop"]:
+        if models.is_ready(worker):
+            models.beside(judge)
+            return
+        time.sleep(2)
 
 
 def stop() -> dict:
@@ -326,6 +371,15 @@ def stop() -> dict:
 
 
 def _run():
+    judge = _judge()
+    models.hold_judge(judge)
+    try:
+        _work_through(judge)
+    finally:
+        models.hold_judge(None)
+
+
+def _work_through(judge: str):
     while True:
         with _lock:
             if _runner["stop"]:
@@ -355,6 +409,9 @@ def _run():
         with _lock:
             task.update(job=started["job"], conversation=started["conversation"], worktree_made=started["worktree"])
             _save()
+        worker = _worker(task)
+        if judge and worker != judge:
+            threading.Thread(target=_load_judge, args=(task["id"], worker, judge), daemon=True).start()
         final = {}
         while True:   # wait for its answer to finish
             final = jobs.status(started["job"]) or {"status": "done"}

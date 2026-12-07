@@ -372,9 +372,12 @@ function showLoopChecks(el, checks) {
   const box = el.querySelector(".loop-checks");
   box.hidden = !checks.length;
   if (!checks.length) return;
-  const loops = checks.filter((c) => c.verdict !== "progress").length;
+  // (early: no verdict, but too early in the task for the line count alone to call it a loop; it carried on)
+  const loops = checks.filter((c) => c.verdict !== "progress" && !c.early).length;
+  const early = checks.filter((c) => c.early).length;
   el.querySelector(".loop-checks-label").textContent =
-    `Loop checks: ${checks.length} (${checks.length - loops} progress, ${loops} loop)`;
+    `Loop checks: ${checks.length} (${checks.length - loops - early} progress, ${loops} loop` +
+    `${early ? `, ${early} too early` : ""})`;
   const key = JSON.stringify(checks.map((c) => c.n));
   const list = el.querySelector(".loop-checks-list");
   if (list._key === key) return;   // (live: redrawn only when there's a new one, so an open one stays open)
@@ -382,8 +385,8 @@ function showLoopChecks(el, checks) {
   list.innerHTML = "";
   for (const c of checks) {
     const li = document.createElement("li");
-    li.className = c.verdict === "progress" ? "is-progress" : "is-loop";
-    const verdict = c.verdict ? c.verdict.toUpperCase() : "LOOP (line count)";
+    li.className = c.verdict === "progress" || c.early ? "is-progress" : "is-loop";
+    const verdict = c.verdict ? c.verdict.toUpperCase() : c.early ? "TOO EARLY (line count)" : "LOOP (line count)";
     li.innerHTML = `<span class="loop-verdict"></span> <span class="loop-reason"></span><span class="loop-line"></span>`;
     li.querySelector(".loop-verdict").textContent = `${c.minutes} min · ${verdict}`;
     li.querySelector(".loop-reason").textContent = c.reason || c.why || "";
