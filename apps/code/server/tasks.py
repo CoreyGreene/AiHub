@@ -424,6 +424,10 @@ def _work_through(judge: str):
                 state = "hold"   # (finished, but it's the user's to look at: jobs._answer says why)
             task.update(state=state, message=final.get("message", ""), finished=time.time(),
                         final_check=final.get("final_check"))
+            if state == "stopped":
+                # (the user, 2026-12-07: a task stopped by its own Stop, on the Ask page or anywhere, stops the whole
+                # queue, as the queue's Stop does: the next task doesn't start until Go)
+                _runner["stop"] = True
             _save()
         try:   # the finished task, as JSON, kept with its conversation (History shows it)
             history.set_field(task["conversation"], "task", as_json(task))
