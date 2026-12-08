@@ -171,6 +171,22 @@ def remove(task_id: str) -> None:
         _save()
 
 
+def _is_next(task: dict) -> bool:
+    """To do, and ticked to run: Go works through these, in order."""
+    return task["state"] == "queued" and not task.get("skip")
+
+
+def set_skip(task_id: str, skip: bool) -> dict:
+    """Untick a task (the user, 2026-12-07: a checkbox on each row): Go passes it by and it stays in the list to
+    do, for a later Go once it's ticked again. Lets Go run just two or three at a time."""
+    with _lock:
+        _load()
+        task = _find(task_id)
+        task["skip"] = bool(skip)
+        _save()
+        return task
+
+
 def move(task_id: str, step: int) -> None:
     """Up (-1) or down (+1) the list."""
     with _lock:
@@ -309,9 +325,9 @@ def go(force: bool = False) -> dict:
     codeai_tasks_go's answer) to ask; force: start anyway (its loop checks then go by the line count alone)."""
     with _lock:
         _load()
-        queued = [t for t in _tasks if t["state"] == "queued"]
+        queued = [t for t in _tasks if _is_next(t)]
         if not queued:
-            raise TaskError("Nothing to do: every task is done (Run again puts one back).")
+            raise TaskError("Nothing to do: every task is done or unticked (Run again puts one back).")
         if _running():
             return listing()
     room = None if force else _judge_room(queued)
@@ -384,7 +400,7 @@ def _work_through(judge: str):
         with _lock:
             if _runner["stop"]:
                 break
-            task = next((t for t in _tasks if t["state"] == "queued"), None)
+            task = next((t for t in _tasks if _is_next(t)), None)
             if task is None:
                 break
             _runner["current"] = task["id"]

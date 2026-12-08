@@ -134,6 +134,13 @@ async def task_move(task_id: str, body: dict) -> dict:
     return tasks.listing()
 
 
+@app.post("/api/tasks/{task_id}/skip")
+async def task_skip(task_id: str, body: dict) -> dict:
+    """{skip: true}: Go passes it by (unticked); false: it runs in its turn again."""
+    _tasks(tasks.set_skip, task_id, body.get("skip", True))
+    return tasks.listing()
+
+
 @app.post("/api/tasks/{task_id}/again")
 async def task_again(task_id: str) -> dict:
     return _tasks(tasks.again, task_id)

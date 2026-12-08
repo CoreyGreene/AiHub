@@ -68,7 +68,7 @@ function draw(data) {
   const list = $("task-list");
   list.innerHTML = "";
   $("tasks-empty").hidden = data.tasks.length > 0;
-  const left = data.tasks.filter((t) => t.state === "queued").length;
+  const left = data.tasks.filter((t) => t.state === "queued" && !t.skip).length;
   $("tasks-go").hidden = data.running;
   $("tasks-go").disabled = !left;
   $("tasks-stop").hidden = !data.running;
@@ -121,8 +121,22 @@ badgeLoop();
 
 function row(t, index, count) {
   const li = document.createElement("li");
-  li.className = `task-row is-${t.state}`;
+  li.className = `task-row is-${t.state}${t.skip ? " is-skipped" : ""}`;
   const editable = t.state !== "running";
+
+  // Run it or not (the user, 2026-12-07): unticked, Go passes it by and it waits in the list, so Go can run just two
+  // or three. Only a task to do has one; the others hold its place in the row.
+  const pick = document.createElement("span");
+  pick.className = "task-pick";
+  if (t.state === "queued") {
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = !t.skip;
+    box.title = box.checked ? "Runs when you press Go (untick to skip it)" : "Skipped: Go passes it by (tick to run it)";
+    box.addEventListener("change", () => act(() => api(`api/tasks/${t.id}/skip`, "POST", { skip: !box.checked })));
+    pick.append(box);
+  }
+  li.append(pick);
 
   const main = document.createElement(editable ? "button" : "div");
   main.className = "task-main";
