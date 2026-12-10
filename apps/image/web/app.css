@@ -69,6 +69,26 @@ h2 { margin: 0 0 12px; font-size: 1rem; color: var(--muted); font-weight: 600; }
 }
 .gpu-queue.busy { border-color: var(--accent); color: var(--text); }
 
+/* The group picker beside the title: which game or project you're in. */
+.top-title { display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1; }
+.group-button {
+  min-height: 44px;
+  max-width: 100%;
+  padding: 0 14px;
+  overflow: hidden;
+  font: 600 0.95rem system-ui, sans-serif;
+  color: var(--text);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  cursor: pointer;
+}
+.group-button:hover { border-color: var(--accent); }
+.group-form { margin-top: 18px; }
+#group-chooser .error-line { margin-top: 12px; }
+
 /* Settings gear, top right. */
 .gear {
   display: grid;

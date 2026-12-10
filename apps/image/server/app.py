@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import experiments, generation, gpu, jobs, lock, pictures, settings, themes, uploads, workflows
+from . import experiments, generation, gpu, groups, jobs, lock, pictures, settings, themes, uploads, workflows
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 # Changes on every server start. The page asks for app.css and app.js with
@@ -19,6 +19,20 @@ WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 STARTED = str(int(time.time()))
 
 app = FastAPI(title="ImageAi")
+
+
+@app.middleware("http")
+async def asked_group(request, call_next):
+    # ?group= (a name or folder name) works on that group for this request
+    # instead of the picked one: the connector uses it. (Added first, so it
+    # runs inside the code lock.)
+    asked = request.query_params.get("group", "")
+    if asked and request.url.path.startswith("/api/"):
+        group = groups.find(asked)
+        if group is None:
+            return JSONResponse({"detail": f"There's no group called {asked}."}, status_code=404)
+        groups.ask_for(group["folder"])
+    return await call_next(request)
 
 
 @app.middleware("http")
@@ -64,6 +78,52 @@ async def no_stale_page(request, call_next):
     if not request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-cache"
     return response
+
+
+# --- Groups: one per game or project; everything but themes belongs to one ---
+
+
+class GroupName(BaseModel):
+    name: str
+
+
+@app.get("/api/groups")
+def group_list() -> dict:
+    """Every group (name, folder) and the picked one's folder."""
+    return groups.listing()
+
+
+@app.post("/api/groups")
+def group_new(req: GroupName) -> dict:
+    """Make a group; it's picked at once (empty, ready for new pictures)."""
+    try:
+        groups.create(req.name)
+    except groups.GroupError as err:
+        raise HTTPException(400, str(err))
+    return groups.listing()
+
+
+@app.put("/api/groups/{folder}")
+def group_rename(folder: str, req: GroupName) -> dict:
+    """A new name; its folders are renamed too, so not while its pictures are being made."""
+    if jobs.busy(folder):
+        raise HTTPException(409, "Pictures for this group are being made. Rename it when they're done.")
+    try:
+        new = groups.rename(folder, req.name)
+    except groups.GroupError as err:
+        raise HTTPException(400, str(err))
+    workflows.regroup(folder, new["folder"])
+    return groups.listing()
+
+
+@app.post("/api/groups/{folder}/pick")
+def group_pick(folder: str) -> dict:
+    """Switch every page (and the connector) to this group."""
+    try:
+        groups.pick(folder)
+    except groups.GroupError as err:
+        raise HTTPException(404, str(err))
+    return groups.listing()
 
 
 @app.get("/api/custom")
@@ -539,7 +599,7 @@ def staging_list() -> list[dict]:
 def staging_group(folder: str) -> dict:
     found = pictures.character(folder, "staging")
     if found is None:
-        raise HTTPException(404, "That group isn't in staging any more.")
+        raise HTTPException(404, "That isn't in Staging any more.")
     return _with_theme_names(found)
 
 
@@ -548,7 +608,7 @@ def staging_delete(folder: str) -> dict:
     """Library → Staging → a group's ✕: every picture in the group, gone for good (the page asks first)."""
     found = pictures.character(folder, "staging")
     if found is None:
-        raise HTTPException(404, "That group isn't in staging any more.")
+        raise HTTPException(404, "That isn't in Staging any more.")
     return {"deleted": pictures.delete_saved([p["id"] for p in found["pictures"]])}
 
 
@@ -706,8 +766,9 @@ def save_picture(pic_id: str, req: SaveRequest) -> dict:
 @app.get("/api/status")
 def status() -> dict:
     """For the line at the top of the page: the graphics card and its memory,
-    and how many picture jobs are being made or waiting."""
-    return {"gpu": gpu.status(), "queue": jobs.queue()}
+    how many picture jobs are being made or waiting, and the picked group
+    (a page switches when another page picks a group)."""
+    return {"gpu": gpu.status(), "queue": jobs.queue(), "group": groups.current()}
 
 
 class SettingsRequest(BaseModel):

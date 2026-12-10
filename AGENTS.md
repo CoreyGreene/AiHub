@@ -59,7 +59,8 @@ Ctrl+C stops the hub and every tool that's running.
   `POST /hub/api/make-room` (`aihub_room.py` in each); only if it won't fit does Code AI let go of models it isn't
   using (Gemma last).
 - **Connector:** `connector/aihub_mcp.py` is an MCP server (stdio, standard library only) that gives Claude
-  Image AI and 3D AI tools: themes, make, workflows, Staging, save pictures, approve; 3D make, bulk, status,
+  Image AI and 3D AI tools: groups, themes, make, workflows, Staging, save pictures, approve (each can
+  name an Image AI group: one per game or project); 3D make, bulk, status,
   models. It calls the hub's pass-through (`/image/…`, `/3d/…`) and starts a stopped tool through the hub.
   Code AI keeps its own connector (`apps/code/connector`). Register it in Claude's MCP settings with the
   hub's `.venv/bin/python` and the script's full path.

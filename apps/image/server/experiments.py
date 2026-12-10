@@ -1,6 +1,7 @@
 """Experiments: batches of prompts, each with its own model, made one after another to compare.
 
-An experiment is a JSON file in the experiments folder (server/experiment/, personal, never committed):
+An experiment is a JSON file in the group's experiments folder (server/experiment/<group>/, personal,
+never committed):
 
     {"name": "Robots", "seed": 1234,
      "batches": [{"name": "Qwen 8-bit", "model": "Qwen-Image-2512-8bit", "prompts": ["a robot", ...],
@@ -13,7 +14,7 @@ The models to choose from: every SDXL file in models_dir, plus the folders liste
 "experiments" → "models" that are here (Qwen-Image, FLUX.2 klein through mflux, on a Mac).
 
 Start queues every batch's pictures in order, so they're made one at a time, batch after batch. Each
-run gets a folder: outputs/experiments/<run>/<n>-<batch>/ with the pictures (and their settings
+run gets a folder: outputs/<group>/experiments/<run>/<n>-<batch>/ with the pictures (and their settings
 beside them), and run.json saying what was asked.
 """
 
@@ -25,7 +26,7 @@ import sys
 import time
 from datetime import datetime
 
-from . import generation, jobs, pictures, settings
+from . import generation, groups, jobs, pictures, settings
 
 SDXL_DEFAULTS = {"width": 1024, "height": 1024, "steps": 28, "guidance": 6.0}
 SIZE_LIMIT = 2048
@@ -83,7 +84,7 @@ def _theme(model: dict, batch: dict) -> dict:
 # ---------- saved experiments ----------
 
 def _folder():
-    path = settings.folder("experiments_dir")
+    path = groups.files("experiments_dir")
     path.mkdir(parents=True, exist_ok=True)
     return path
 

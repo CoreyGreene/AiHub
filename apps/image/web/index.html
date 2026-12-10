@@ -10,7 +10,12 @@
 </head>
 <body>
   <header class="top">
-    <h1>ImageAi</h1>
+    <div class="top-title">
+      <h1>ImageAi</h1>
+      <button id="group-button" type="button" class="group-button" aria-haspopup="dialog">
+        <span class="muted">Group</span> <span id="group-name">…</span> ▾
+      </button>
+    </div>
     <div id="gpu" class="gpu">Graphics card: checking…</div>
     <a href="#settings" class="gear" data-view="settings" aria-label="Settings">
       <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" fill="none"
@@ -119,6 +124,33 @@
     <input id="chooser-search" class="text-input chooser-search" type="search" placeholder="Search"
            aria-label="Search characters" autocomplete="off" enterkeyhint="go">
     <div id="chooser-list" class="choice-list"></div>
+  </dialog>
+
+  <dialog id="group-chooser" class="chooser" aria-labelledby="group-title">
+    <div class="chooser-head">
+      <h2 id="group-title">Groups</h2>
+      <button id="group-close" type="button" class="button" aria-label="Close">✕</button>
+    </div>
+    <p class="muted small">One group per game or project. Each keeps its own pictures, Staging, workflows and
+      experiments. Themes are shared by all groups.</p>
+    <div id="group-list" class="choice-list"></div>
+    <form id="group-new" class="group-form">
+      <label class="label" for="group-new-name">New group</label>
+      <div class="name-row">
+        <input id="group-new-name" class="text-input" type="text" placeholder="Space Dinos" maxlength="40"
+               autocomplete="off" autocapitalize="words" spellcheck="false" enterkeyhint="done">
+        <button type="submit" class="button">Make</button>
+      </div>
+    </form>
+    <form id="group-rename" class="group-form">
+      <label id="group-rename-label" class="label" for="group-rename-name">Rename this group</label>
+      <div class="name-row">
+        <input id="group-rename-name" class="text-input" type="text" maxlength="40"
+               autocomplete="off" autocapitalize="words" spellcheck="false" enterkeyhint="done">
+        <button type="submit" class="button">Rename</button>
+      </div>
+    </form>
+    <p id="group-error" class="error-line" role="alert" hidden></p>
   </dialog>
 
   <dialog id="picture-viewer" class="viewer" aria-label="Picture">

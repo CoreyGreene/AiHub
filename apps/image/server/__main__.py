@@ -36,8 +36,11 @@ def main() -> None:
     print(f"\nImageAi is running.\n  On this computer: http://localhost:{args.port}")
     if args.host == "0.0.0.0" and (ip := lan_address()):
         print(f"  From your phone:  http://{ip}:{args.port}")
+    from .groups import listing
     from .lock import describe
     from .pictures import start_clearing
+
+    listing()  # the first time with groups, moves what's there into the first group
 
     print(f"  {describe()}")
     print("  Stop with Ctrl+C\n", flush=True)

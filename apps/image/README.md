@@ -8,6 +8,13 @@ computer's graphics card and checked for nudity before it's shown (the
 site is safe for work). Give it a character name and Save to keep it in
 the Library.
 
+**Groups**, one per game or project: the button at the top (beside the
+title) shows the group you're in. Tap it to switch, make a new group or
+rename this one. Each group has its own Library, Staging, workflows and
+experiments, in its own folders (`outputs/<group>/…`); themes are shared by
+every group. The group you pick is picked everywhere: on your phone, on the
+computer and for Claude.
+
 **Models aren't in git.** Under AiHub, models come from the hub's models
 folder (`ImageModels`) and the nudity checkers from its shared
 `SafetyModels`. On its own, models go in `server/aIModels/`. LoRAs go in
@@ -64,7 +71,8 @@ server/               the Python side
   backends/           ways of running a model (diffusers SDXL for now)
   safety.py           the nudity check
   gpu.py              graphics card name and memory, for the top of the page
-  pictures.py         keeps pictures in outputs/ (new ones, and saved per character)
+  groups.py           groups (one per game or project), the picked one, groups.json
+  pictures.py         keeps pictures in outputs/<group>/ (new ones, and saved per character)
   theme/              your theme files (JSON, not in git), the guide, examples/
   aIModels/, lora/    models and LoRAs (not in git)
 web/                  the page your browser loads
@@ -83,8 +91,15 @@ Ground rules:
 
 ## API
 
+Calls that list or save things use the picked group. Add `?group=<name>`
+to any call to use another group for that call (the AiHub connector does).
+
 | Call | What it does |
 | --- | --- |
+| `GET /api/groups` | Every group (`name`, `folder`) and the `picked` one's folder |
+| `POST /api/groups` `{name}` | Makes a group and picks it; answers like `GET /api/groups` |
+| `PUT /api/groups/{folder}` `{name}` | Renames a group, and its folders (409 while its pictures are being made) |
+| `POST /api/groups/{folder}/pick` | Picks a group, for every page and the connector |
 | `GET /api/themes` | List of themes |
 | `GET /api/themes/details` | Every theme in full, for the Theme tab |
 | `GET /api/themes/choices` | Model and LoRA files here, and the samplers |
@@ -105,7 +120,7 @@ Ground rules:
 | `GET /api/experiments` | Saved experiments (`id`, `name`, how many `batches`), the `models` a batch can use (with `here` and their defaults), and every run |
 | `POST /api/experiments` `{name, seed, batches}` | A new experiment; answers `{"id"}`. Each batch: `name`, `model`, `prompts`, `count`, and `width`, `height`, `steps`, `guidance` (0 = the model's own), `negative` |
 | `GET` / `PUT` / `DELETE /api/experiments/{id}` | One experiment: read, save, delete (its runs stay) |
-| `POST /api/experiments/{id}/start` | Queues every batch in order, same seeds for all; answers `{"run"}` (its folder in `outputs/experiments/`) |
+| `POST /api/experiments/{id}/start` | Queues every batch in order, same seeds for all; answers `{"run"}` (its folder in `outputs/<group>/experiments/`) |
 | `GET /api/experiment-runs/{run}` | A run: each batch's status, pictures (with prompt number and seed), seconds a picture, folder |
 | `POST /api/experiment-runs/{run}/stop` | Takes the run's waiting pictures out of the queue |
 | `DELETE /api/experiment-runs/{run}` | Deletes the run's folder and its pictures (not while running) |
@@ -116,7 +131,7 @@ Ground rules:
 | `DELETE /api/queue/{job}` | Remove a job (a waiting one is dropped; the one being made stops after its current step). The queue holds at most `max_queue` (500) jobs |
 | `GET /api/characters` | Saved characters, each with its first picture |
 | `GET /api/characters/{folder}` | One character and all its pictures (prompt, theme, date) |
-| `GET /api/status` | `gpu`: graphics card name, memory used on the whole card / taken by this site / total (GB). `queue`: picture jobs `working` and `waiting` |
+| `GET /api/status` | `gpu`: graphics card name, memory used on the whole card / taken by this site / total (GB). `queue`: picture jobs `working` and `waiting`. `group`: the picked group's folder |
 | `GET`/`POST /api/settings` | The "Use 3060 settings" switch (this machine only) |
 | `GET /api/pictures/{id}` | A picture (`?download=1` to save it as a file) |
 | `GET /api/pictures-zip?ids=a,b&name=…` | Several pictures in one zip, named after the character if given (computer only; phones download one by one) |

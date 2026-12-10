@@ -267,7 +267,7 @@ async function showAll() {
   back.hidden = layoutButtons.hidden = true;
   filterBar.hidden = staging;
   count.hidden = !staging;
-  count.textContent = "Pictures made by workflows. Open a group, choose the ones you like and add them to a character.";
+  count.textContent = "Pictures made by workflows. Open one, choose the ones you like and add them to a character.";
   list.className = "library-grid";
   try {
     const res = await fetch(api());

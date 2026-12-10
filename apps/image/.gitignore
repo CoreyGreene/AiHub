@@ -32,6 +32,8 @@ server/theme/*.json
 # Workflows and experiments hold your prompts and themes too.
 server/workflow/
 server/experiment/
+# Your groups (names of your games and projects).
+server/groups.json
 
 # Pictures: generated ones, training sets, anything else
 outputs/

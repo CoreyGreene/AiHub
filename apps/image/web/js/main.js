@@ -5,7 +5,7 @@ import { startGpu } from "./gpu.js";
 import { loadThemes } from "./theme-picker.js";
 import { fillCustom } from "./custom.js";
 import { showThemeWords } from "./theme-words.js";
-import { isAdding } from "./create.js";
+import { isAdding, setAddMode } from "./create.js";
 import "./character-picker.js";
 import { loadLibrary } from "./library.js";
 import { loadSettings } from "./settings.js";
@@ -13,6 +13,7 @@ import { startQueueList } from "./queue-list.js";
 import { loadThemeInfo } from "./theme-info.js";
 import { loadWorkflows } from "./workflows.js";
 import { showExperiments } from "./experiments.js";
+import { startGroups } from "./groups.js";
 
 // Tabs: Create, Library, Theme, Workflows, Experiments, and the Settings gear. The address ends in
 // #create, #library and so on, so the phone's Back button works too.
@@ -65,7 +66,20 @@ window.fetch = async (...args) => {
   return res;
 };
 
+// Another group was picked: show its things. A workflow item being added
+// belonged to the old group's workflow, so that stops. One character or
+// run of the old group can't be open any more: back to the tab's list.
+function groupSwitched() {
+  if (isAdding()) setAddMode(null);
+  const [view, sub] = location.hash.slice(1).split("/");
+  if (!view || view === "create") return;
+  const list = view === "library" && sub?.startsWith("_") ? `#library/${sub}` : `#${view}`;
+  if (location.hash !== list) location.hash = list;
+  else showView();
+}
+
 window.addEventListener("hashchange", showView);
 showView();
 loadThemes();
 startGpu();
+startGroups(groupSwitched);

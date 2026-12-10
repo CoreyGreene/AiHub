@@ -1,13 +1,17 @@
 """Where pictures are kept on disk (the outputs folder, never in git).
+Each group (groups.py) has its own folder, outputs/<group>/:
 
-    outputs/new/<id>.png                 just made, not saved yet (deleted
-                                         after new_keep_hours, see clear_new)
-    outputs/staging/<folder>/<id>.png    made by a workflow, waiting to be
-                                         picked (Library → Staging)
-    outputs/characters/<folder>/<id>.png saved to a character
-    outputs/experiments/<run>/<batch>/<id>.png
-                                         made by an experiment (Experiments tab)
+    new/<id>.png                 just made, not saved yet (deleted after
+                                 new_keep_hours, see clear_new)
+    staging/<folder>/<id>.png    made by a workflow, waiting to be picked
+                                 (Library → Staging)
+    characters/<folder>/<id>.png saved to a character
+    experiments/<run>/<batch>/<id>.png
+                                 made by an experiment (Experiments tab)
     ...each with <id>.json beside it: theme, prompt, seed, character, time.
+
+Lists and saving use the group this request is about (groups.current());
+a picture's id finds it in any group.
 """
 
 import json
@@ -19,36 +23,36 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import settings
+from . import groups, settings
 
 ID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
 
 
-def _new() -> Path:
-    return settings.folder("outputs_dir") / "new"
+def _new(group: str = "") -> Path:
+    return groups.outputs(group) / "new"
 
 
-def _characters() -> Path:
-    return settings.folder("outputs_dir") / "characters"
+def _characters(group: str = "") -> Path:
+    return groups.outputs(group) / "characters"
 
 
-def _staging() -> Path:
-    return settings.folder("outputs_dir") / "staging"
+def _staging(group: str = "") -> Path:
+    return groups.outputs(group) / "staging"
 
 
-def experiments() -> Path:
-    return settings.folder("outputs_dir") / "experiments"
+def experiments(group: str = "") -> Path:
+    return groups.outputs(group) / "experiments"
 
 
 PLACES = {"characters": _characters, "staging": _staging}
 
 
-def keep_new(image, info: dict, staging: str = "", folder: Path | None = None) -> str:
-    """Save a freshly made picture into outputs/new (or a staging group, for
-    a workflow's pictures, or the folder given: an experiment's batch) and
-    return its id."""
+def keep_new(image, info: dict, staging: str = "", folder: Path | None = None, group: str = "") -> str:
+    """Save a freshly made picture into the group's new folder (or a staging
+    group, for a workflow's pictures, or the folder given: an experiment's
+    batch) and return its id."""
     if folder is None:
-        folder = _staging() / (folder_name(staging) or "unnamed") if staging else _new()
+        folder = _staging(group) / (folder_name(staging) or "unnamed") if staging else _new(group)
     folder.mkdir(parents=True, exist_ok=True)
     pic_id = uuid.uuid4().hex
     image.save(folder / f"{pic_id}.png")
@@ -58,14 +62,12 @@ def keep_new(image, info: dict, staging: str = "", folder: Path | None = None) -
 
 
 def clear_new() -> int:
-    """Delete unsaved pictures (outputs/new) older than "new_keep_hours".
-    Saved and staged pictures are never touched. Returns how many went."""
-    folder = _new()
-    if not folder.is_dir():
-        return 0
+    """Delete unsaved pictures (every group's new folder) older than
+    "new_keep_hours". Saved and staged pictures are never touched. Returns
+    how many went."""
     oldest = time.time() - settings.get()["new_keep_hours"] * 3600
     gone = 0
-    for picture in folder.glob("*.png"):
+    for picture in [p for group in groups.folders() for p in _new(group).glob("*.png")]:
         try:
             if picture.stat().st_mtime < oldest:
                 picture.unlink()
@@ -93,10 +95,11 @@ def find(pic_id: str) -> Path | None:
     """The picture file for an id, wherever it is kept."""
     if not ID_PATTERN.match(pic_id):
         return None
-    for path in [_new() / f"{pic_id}.png", *_characters().glob(f"*/{pic_id}.png"), *_staging().glob(f"*/{pic_id}.png"),
-                 *experiments().glob(f"*/*/{pic_id}.png")]:
-        if path.is_file():
-            return path
+    for group in groups.folders():
+        for path in [_new(group) / f"{pic_id}.png", *_characters(group).glob(f"*/{pic_id}.png"),
+                     *_staging(group).glob(f"*/{pic_id}.png"), *experiments(group).glob(f"*/*/{pic_id}.png")]:
+            if path.is_file():
+                return path
     return None
 
 
@@ -111,12 +114,17 @@ def info(pic_id: str) -> dict | None:
         return None
 
 
+def _in(path: Path, kind: str) -> bool:
+    """outputs/<group>/<kind>/<folder>/<id>.png, in any group."""
+    return path.parent.parent.name == kind and path.parents[3] == settings.folder("outputs_dir")
+
+
 def is_saved(path: Path) -> bool:
-    return path.parent.parent == _characters()
+    return _in(path, "characters")
 
 
 def is_staged(path: Path) -> bool:
-    return path.parent.parent == _staging()
+    return _in(path, "staging")
 
 
 def _drop_if_empty(folder: Path) -> None:
@@ -137,7 +145,8 @@ def folder_name(character: str) -> str:
 
 
 def save_to_character(pic_id: str, character: str) -> None:
-    """Move a picture (and its settings) into the character's folder."""
+    """Move a picture (and its settings) into the character's folder, in
+    the group this request is about."""
     picture = find(pic_id)
     if picture is None:
         raise FileNotFoundError(pic_id)

@@ -8,7 +8,7 @@ Hand-rolled on purpose (no packages to install): MCP over stdio is JSON-RPC 2.0,
 Code AI has its own connector (apps/code/connector).
 
     Tools: aihub_status,
-           image_themes, image_make, image_job, image_workflow_run, image_workflow_status,
+           image_groups, image_themes, image_make, image_job, image_workflow_run, image_workflow_status,
            image_staging, image_save_pictures, image_approve,
            mesh_make, mesh_bulk, mesh_status, mesh_models,
            finder_projects, finder_search
@@ -97,6 +97,18 @@ def status() -> str:
 
 
 # ---------- Image AI ----------
+# Image AI keeps each game's or project's pictures, Staging and workflows in its own group (themes are
+# shared). The tools work on the group picked on its page, or on the one named by `group`.
+
+def _in(group: str) -> str:
+    return f"?{urllib.parse.urlencode({'group': group})}" if group else ""
+
+
+def image_groups() -> str:
+    data = api("image", "GET", "api/groups")
+    return "\n".join(f"{g['name']} (folder {g['folder']})" + (" [picked]" if g["folder"] == data["picked"] else "")
+                     for g in data["groups"])
+
 
 def image_themes() -> str:
     return "\n".join(f"{t['id']}: {t['name']} ({t.get('hint', '')})" for t in api("image", "GET", "api/themes"))
@@ -121,8 +133,8 @@ def _job_text(job: str, j: dict) -> str:
     return text + (f". Picture ids: {pics}" if pics else "")
 
 
-def image_make(theme: str, prompt: str, count: int = 1, wait_seconds: float = 0) -> str:
-    job = api("image", "POST", "api/generate", {"theme": theme, "prompt": prompt, "count": count})["job"]
+def image_make(theme: str, prompt: str, count: int = 1, wait_seconds: float = 0, group: str = "") -> str:
+    job = api("image", "POST", f"api/generate{_in(group)}", {"theme": theme, "prompt": prompt, "count": count})["job"]
     return _job_text(job, _wait_job(job, wait_seconds)) if wait_seconds else f"Queued as job {job}."
 
 
@@ -130,21 +142,21 @@ def image_job(job: str, wait_seconds: float = 60) -> str:
     return _job_text(job, _wait_job(job, wait_seconds))
 
 
-def image_workflow_run(name: str, items: list, start: bool = True) -> str:
+def image_workflow_run(name: str, items: list, start: bool = True, group: str = "") -> str:
     """Save a workflow (new, or replacing one with the same name) and start it."""
-    found = next((w for w in api("image", "GET", "api/workflows") if w["name"] == name), None)
-    flow = found["id"] if found else api("image", "POST", "api/workflows", {"name": name})["id"]
-    api("image", "PUT", f"api/workflows/{_q(flow)}", {"name": name, "items": items})
+    found = next((w for w in api("image", "GET", f"api/workflows{_in(group)}") if w["name"] == name), None)
+    flow = found["id"] if found else api("image", "POST", f"api/workflows{_in(group)}", {"name": name})["id"]
+    api("image", "PUT", f"api/workflows/{_q(flow)}{_in(group)}", {"name": name, "items": items})
     if start:
-        api("image", "POST", f"api/workflows/{_q(flow)}/start")
+        api("image", "POST", f"api/workflows/{_q(flow)}/start{_in(group)}")
     return f"Workflow '{name}' (id {flow}) saved with {len(items)} items" + (" and started." if start else ".") + \
         " Each item's pictures go to Staging under its name; follow it with image_workflow_status."
 
 
-def image_workflow_status(workflow: str, wait_seconds: float = 0) -> str:
+def image_workflow_status(workflow: str, wait_seconds: float = 0, group: str = "") -> str:
     deadline = time.time() + min(wait_seconds, MAX_WAIT)
     while True:
-        flow = api("image", "GET", f"api/workflows/{_q(workflow)}")
+        flow = api("image", "GET", f"api/workflows/{_q(workflow)}{_in(group)}")
         run = flow.get("run", [])
         if not flow.get("running") or time.time() >= deadline:
             break
@@ -159,11 +171,12 @@ def image_workflow_status(workflow: str, wait_seconds: float = 0) -> str:
     return text + ("\nProblems:\n" + "\n".join(problems) if problems else "")
 
 
-def image_staging(group: str = "") -> str:
-    """Without a group: every Staging group. With one: its pictures (ids)."""
-    if not group:
-        return "\n".join(f"{g['name']} (folder {g['folder']}): {g['count']} pictures" for g in api("image", "GET", "api/staging"))
-    g = api("image", "GET", f"api/staging/{_q(group)}")
+def image_staging(staging: str = "", group: str = "") -> str:
+    """Without staging: every Staging set. With one (its folder name): its pictures (ids)."""
+    if not staging:
+        return "\n".join(f"{g['name']} (folder {g['folder']}): {g['count']} pictures"
+                         for g in api("image", "GET", f"api/staging{_in(group)}"))
+    g = api("image", "GET", f"api/staging/{_q(staging)}{_in(group)}")
     return f"{g['name']}:\n" + "\n".join(f"{p['id']}  ({p['made']})" for p in g["pictures"])
 
 
@@ -179,9 +192,9 @@ def image_save_pictures(ids: list, folder: str) -> str:
     return "\n".join(saved)
 
 
-def image_approve(ids: list, name: str) -> str:
+def image_approve(ids: list, name: str, group: str = "") -> str:
     """Move chosen Staging pictures into the Library under a name (a character or an item)."""
-    api("image", "POST", "api/staging/approve", {"ids": ids, "character": name})
+    api("image", "POST", f"api/staging/approve{_in(group)}", {"ids": ids, "character": name})
     return f"Moved {len(ids)} picture(s) to the Library as '{name}'."
 
 
@@ -277,6 +290,8 @@ def finder_search(question: str, project: str = "", folder: str = "", limit: int
 # ---------- what Claude sees ----------
 
 S, N, B, A = {"type": "string"}, {"type": "number"}, {"type": "boolean"}, {"type": "array"}
+G = {"type": "string", "description": "Image AI group (one per game or project) by name; default: the one "
+     "picked on its page. image_groups lists them."}
 
 
 def tool(name, function, description, properties=None, required=()):
@@ -286,25 +301,28 @@ def tool(name, function, description, properties=None, required=()):
 
 TOOLS = [
     tool("aihub_status", status, "Which AI Hub tools are running and how much memory each uses."),
-    tool("image_themes", image_themes, "Image AI's themes (id, name, what each is for)."),
+    tool("image_groups", image_groups, "Image AI's groups, one per game or project (e.g. Becky), and which is "
+         "picked. Each keeps its own pictures, Staging and workflows; themes are shared by all."),
+    tool("image_themes", image_themes, "Image AI's themes (id, name, what each is for), shared by every group."),
     tool("image_make", image_make, "Make pictures with Image AI: a theme id and the prompt (just the subject; the "
          "theme adds its style). Queued; pass wait_seconds to wait for them.",
-         {"theme": S, "prompt": S, "count": N, "wait_seconds": N}, ("theme", "prompt")),
+         {"theme": S, "prompt": S, "count": N, "wait_seconds": N, "group": G}, ("theme", "prompt")),
     tool("image_job", image_job, "How a picture job is going (and its picture ids when done).",
          {"job": S, "wait_seconds": N}, ("job",)),
     tool("image_workflow_run", image_workflow_run, "Save a workflow (a list of items) and start it: each item is "
          "{theme, prompt, count, name}; its pictures go to Staging under its name. Re-using a name replaces "
          "that workflow. For bulk runs (dozens of characters or items).",
-         {"name": S, "items": {"type": "array", "items": {"type": "object"}}, "start": B}, ("name", "items")),
+         {"name": S, "items": {"type": "array", "items": {"type": "object"}}, "start": B, "group": G},
+         ("name", "items")),
     tool("image_workflow_status", image_workflow_status, "How a workflow run is going (by workflow id), with any "
          "problems. wait_seconds waits until it finishes (up to 10 minutes per call).",
-         {"workflow": S, "wait_seconds": N}, ("workflow",)),
-    tool("image_staging", image_staging, "Staging groups, or one group's picture ids (group = its folder name).",
-         {"group": S}),
+         {"workflow": S, "wait_seconds": N, "group": G}, ("workflow",)),
+    tool("image_staging", image_staging, "Staging sets, or one set's picture ids (staging = its folder name).",
+         {"staging": S, "group": G}),
     tool("image_save_pictures", image_save_pictures, "Save pictures (by id) as PNG files in a folder on this "
          "computer, to look at them or to give them to 3D AI.", {"ids": A, "folder": S}, ("ids", "folder")),
     tool("image_approve", image_approve, "Move chosen Staging pictures (ids) to the Library under a name.",
-         {"ids": A, "name": S}, ("ids", "name")),
+         {"ids": A, "name": S, "group": G}, ("ids", "name")),
     tool("mesh_make", mesh_make, "Make 3D models (GLB, TRELLIS.2) from one picture file. Several versions of the "
          "same name go into one model in the 3D Library. About 50 s each once TRELLIS is loaded.",
          {"picture": S, "name": S, "versions": N}, ("picture", "name")),

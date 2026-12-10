@@ -11,7 +11,7 @@ import threading
 import traceback
 import uuid
 
-from . import generation, pictures, settings
+from . import generation, groups, pictures, settings
 
 KEEP = 50  # finished jobs remembered for the page to collect
 
@@ -46,7 +46,9 @@ def submit(theme_id: str, theme: dict, prompt: str, count: int = 1, staging: str
     """Queue a picture job. staging: a workflow's pictures go to that
     staging group (Library → Staging) instead of outputs/new. folder, seed,
     extra: an experiment's pictures go to its batch's folder, picture n
-    with seed + (n - 1) * 1000, and extra is saved beside each one."""
+    with seed + (n - 1) * 1000, and extra is saved beside each one. The
+    pictures go to the group this request is about, even if another is
+    picked before they're made."""
     global _worker
     job_id = uuid.uuid4().hex
     with _lock:
@@ -57,7 +59,7 @@ def submit(theme_id: str, theme: dict, prompt: str, count: int = 1, staging: str
         _jobs[job_id] = {
             "status": "waiting", "theme_id": theme_id, "theme": theme, "prompt": prompt,
             "count": count, "number": 0, "pictures": [], "blocked": 0, "stop": False, "staging": staging,
-            "folder": folder, "seed": seed, "extra": extra or {},
+            "folder": folder, "seed": seed, "extra": extra or {}, "group": groups.current(),
         }
         if _worker is None:
             _worker = threading.Thread(target=_work, daemon=True)
@@ -81,7 +83,7 @@ def status(job_id: str) -> dict | None:
         job = _jobs.get(job_id)
         if job is None:
             return None
-        out = {k: v for k, v in job.items() if k not in ("theme", "prompt", "theme_id", "stop", "edit_of", "folder", "extra")}
+        out = {k: v for k, v in job.items() if k not in ("theme", "prompt", "theme_id", "stop", "edit_of", "folder", "extra", "group")}
         out["pictures"] = list(job["pictures"])
         if job["status"] == "waiting":
             out["ahead"] = sum(
@@ -118,6 +120,12 @@ def listing() -> list[dict]:
             for job_id, j in _jobs.items()
             if j["status"] in ("waiting", "working")
         ]
+
+
+def busy(group: str) -> bool:
+    """Is a picture job of this group waiting or being made?"""
+    with _lock:
+        return any(j["group"] == group and j["status"] in ("waiting", "working") for j in _jobs.values())
 
 
 def remove(job_id: str) -> bool:
@@ -178,7 +186,7 @@ def _work():
                 pic_id = pictures.keep_new(
                     image, {"theme": job["theme_id"], "prompt": job["prompt"], **details, **job["extra"],
                             **({"number": number} if job["folder"] else {})},
-                    job["staging"], job["folder"],
+                    job["staging"], job["folder"], job["group"],
                 )
                 with _lock:
                     job["pictures"].append({"picture": pic_id, "image": f"api/pictures/{pic_id}"})

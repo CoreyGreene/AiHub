@@ -8,6 +8,9 @@
   "experiments_dir": "server/experiment",
   "outputs_dir": "outputs",
 
+  "_first_group": "Groups keep each game's or project's pictures, workflows and experiments apart (themes are shared). The first time Image AI starts with groups, everything already there goes into a group of this name.",
+  "first_group": "Main",
+
   "_device": "auto = cuda (NVIDIA), then mps (Mac), then cpu. Or name one.",
   "device": "auto",
 

@@ -1,7 +1,10 @@
 // The line at the top: which graphics card, how much of its memory is used
 // (whole card) and taken by this website, and the picture queue. Refreshed
-// every few seconds while the page is on screen. In AI Hub its memory isn't shown
+// every few seconds while the page is on screen. It also says which group is
+// picked, so this page follows when another one picks a group. In AI Hub its memory isn't shown
 // here: the hub's bar shows all of AI Hub's, once.
+
+import { noticeGroup } from "./groups.js";
 
 const box = document.getElementById("gpu");
 const REFRESH_MS = 3000;
@@ -18,7 +21,8 @@ async function refresh() {
   if (document.hidden) return;
   try {
     const res = await fetch("api/status");
-    const { gpu: g, queue } = await res.json();
+    const { gpu: g, queue, group } = await res.json();
+    noticeGroup(group);
     box.innerHTML = `
       <span class="gpu-name"></span>
       <span class="gpu-meter" aria-hidden="true"><span class="used"></span><span class="mine"></span></span>
