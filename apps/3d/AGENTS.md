@@ -41,6 +41,11 @@ texture tools and `local-model/`, which holds the models): see trellis-mac's
   else is TRELLIS talking → `logs/trellis.log`). Let go after `idle_minutes`.
   The worker copies trellis-mac's `generate.py` Metal bake path (pre-simplify to
   200k faces → `o_voxel.postprocess.to_glb` → GLB with 1024 px PBR textures, Y-up).
+- **Known limit, furry animals:** a picture with fur strokes (the cow, 2026-12-05) gives a fuzzy shape, and TRELLIS's
+  texture model paints that shape black or dark brown on almost every seed, whatever the picture's colours (the
+  cow's shape textured from the flashlight's picture was dark too). Tried, no help: fp32, other attention and
+  convolution code, texture guidance 3 and 7.5, the 1024 pipeline (worse, 7 min), smoothing the coarse shape.
+  Blurring the picture only "worked" by making a flat card. Use a smooth picture without fur strokes, or Meshy.
 - **Queue** (`server/jobs.py`): one job = one version; one at a time; waiting jobs can be
   removed, the working one stopped (that stops the worker; the next job reloads it).
 - **Library** (`server/library.py`): `library/<slug>/model.json` + `pictures/` + `<version>.glb`.

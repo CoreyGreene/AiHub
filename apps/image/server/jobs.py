@@ -44,9 +44,10 @@ def is_active(job_id: str) -> bool:
 def submit(theme_id: str, theme: dict, prompt: str, count: int = 1, staging: str = "",
            folder=None, seed: int | None = None, extra: dict | None = None) -> str:
     """Queue a picture job. staging: a workflow's pictures go to that
-    staging group (Library → Staging) instead of outputs/new. folder, seed,
-    extra: an experiment's pictures go to its batch's folder, picture n
-    with seed + (n - 1) * 1000, and extra is saved beside each one. The
+    staging group (Library → Staging) instead of outputs/new. seed: picture n
+    gets seed + (n - 1) * 1000 (the Custom tab's seed, or an experiment's).
+    folder, extra: an experiment's pictures go to its batch's folder, and
+    extra is saved beside each one. The
     pictures go to the group this request is about, even if another is
     picked before they're made."""
     global _worker

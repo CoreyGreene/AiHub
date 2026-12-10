@@ -1,5 +1,6 @@
 // The Custom tab: your own theme, no theme file behind it. Pick the model
 // and LoRAs, write the words around your prompt, set the size and steps.
+// An optional seed makes the same picture again (to compare LoRAs).
 // It starts from the server's defaults (settings.json "custom"), or from a
 // picture's settings (Library → Copy settings); what you change stays while
 // the page is open.
@@ -42,7 +43,9 @@ async function build(from) {
       steps: numberInput(start.steps, { min: 1, max: 100, step: 1 }),
       guidance: numberInput(start.guidance, { min: 0, max: 30, step: 0.5 }),
       sampler: select(found.schedulers, start.scheduler, SAMPLERS),
+      seed: numberInput(start.seed ?? "", { min: 0, max: 2147475647, step: 1 }),
     };
+    f.seed.placeholder = "A new one each time";
     box.replaceChildren(
       field("Model", f.model),
       f.loras.box,
@@ -51,7 +54,9 @@ async function build(from) {
       field("What to avoid", f.negative, "The safety words are always added too"),
       pair(field("Width", f.width), field("Height", f.height)),
       pair(field("Steps", f.steps, "More = more detail, slower"), field("Guidance", f.guidance, "How closely it follows the prompt")),
-      field("Sampler", f.sampler)
+      field("Sampler", f.sampler),
+      field("Seed (optional)", f.seed,
+        "Type a number to keep it: the same seed and settings make the same picture, so you can see what a LoRA changes. More pictures go on from it.")
     );
     form = f;
   } catch {
@@ -73,6 +78,7 @@ export function customValues() {
     steps: Number(form.steps.value),
     guidance: Number(form.guidance.value),
     scheduler: form.sampler.value,
+    seed: form.seed.value.trim() === "" ? null : Number(form.seed.value),
   };
 }
 

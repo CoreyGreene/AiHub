@@ -153,6 +153,7 @@ class CustomChoice(BaseModel):
     steps: int
     guidance: float
     scheduler: str
+    seed: int | None = None  # the same seed and settings make the same picture; None: a new one each time
 
 
 class ThemeWords(BaseModel):
@@ -331,6 +332,14 @@ async def upload_file(kind: str, name: str, request: Request) -> dict:
     return {"file": path.name, **generation.choices()}
 
 
+MAX_SEED = 2**31 - 1 - 1000 * 8  # room for the next pictures' seeds (+1000 each)
+
+
+def _seed(req: GenerateRequest) -> int | None:
+    """The Custom tab's seed, if one was typed."""
+    return req.custom.seed if req.custom else None
+
+
 def _job_parts(req: GenerateRequest) -> tuple[str, dict, str]:
     """Check what Generate (or a workflow item) was given; returns
     (theme id, the theme to use, the prompt). Raises 400 if something's off."""
@@ -348,6 +357,8 @@ def _job_parts(req: GenerateRequest) -> tuple[str, dict, str]:
         # Your own theme, made from the Custom tab (nothing is saved to a file).
         c = req.custom
         _check_picture_settings(c, _check_model_and_loras(c.model, c.loras))
+        if c.seed is not None and not 0 <= c.seed <= MAX_SEED:
+            raise HTTPException(400, f"The seed must be a whole number from 0 to {MAX_SEED}.")
         start = settings.get()["custom"]
         theme = {
             "name": "Custom",
@@ -371,7 +382,7 @@ def generate(req: GenerateRequest) -> dict:
     """Adds a picture to the queue; the page then asks /api/jobs/{job} for progress."""
     theme_id, theme, prompt = _job_parts(req)
     try:
-        return {"job": jobs.submit(theme_id, theme, prompt, req.count, staging=req.staging.strip()[:60])}
+        return {"job": jobs.submit(theme_id, theme, prompt, req.count, staging=req.staging.strip()[:60], seed=_seed(req))}
     except jobs.QueueFull as err:
         raise HTTPException(429, str(err))
 
@@ -452,10 +463,11 @@ def workflow_start(flow_id: str) -> dict:
     parts = []
     for n, item in enumerate(flow["items"], 1):
         try:
-            theme_id, theme, prompt = _job_parts(WorkflowItem(**item))
+            checked = WorkflowItem(**item)
+            theme_id, theme, prompt = _job_parts(checked)
         except HTTPException as err:
             raise HTTPException(400, f"Item {n}: {err.detail}")
-        parts.append((theme_id, theme, prompt, item["count"]))
+        parts.append((theme_id, theme, prompt, item["count"], _seed(checked)))
     if len(parts) > jobs.room():
         raise HTTPException(429, "The queue is too full for this workflow. Try again when some jobs are done.")
     workflows.start(flow_id, parts)

@@ -101,13 +101,13 @@ def is_running(flow_id: str) -> bool:
 
 
 def start(flow_id: str, parts: list[tuple]) -> None:
-    """Queue every item: parts is (theme id, theme, prompt, count) per item,
-    already checked. Each item's staging group is fixed now."""
+    """Queue every item: parts is (theme id, theme, prompt, count, seed or
+    None) per item, already checked. Each item's staging group is fixed now."""
     flow = get(flow_id)
     run = []
-    for n, (theme_id, theme, prompt, count) in enumerate(parts):
+    for n, (theme_id, theme, prompt, count, seed) in enumerate(parts):
         name = staging_name(flow, n)
-        run.append({"job": jobs.submit(theme_id, theme, prompt, count, staging=name), "staging": name})
+        run.append({"job": jobs.submit(theme_id, theme, prompt, count, staging=name, seed=seed), "staging": name})
     _runs[_key(flow_id)] = run
 
 
