@@ -193,9 +193,24 @@ def image_save_pictures(ids: list, folder: str) -> str:
 
 
 def image_approve(ids: list, name: str, group: str = "") -> str:
-    """Move chosen Staging pictures into the Library under a name (a character or an item)."""
-    api("image", "POST", f"api/staging/approve{_in(group)}", {"ids": ids, "character": name})
-    return f"Moved {len(ids)} picture(s) to the Library as '{name}'."
+    """Move chosen pictures into the Library under a name (a character or an item): Staging pictures through
+    Staging's approve, freshly made ones (not in Staging) through the Library's own save. Says what moved."""
+    done = api("image", "POST", f"api/staging/approve{_in(group)}", {"ids": ids, "character": name})
+    moved = done.get("moved", 0)
+    if moved < len(ids):
+        # Staging's approve passes by a picture not in Staging (a freshly made one): save each through the
+        # Library's own save (one Staging just moved is already there: saving it again changes nothing)
+        lost = []
+        for pic in ids:
+            try:
+                api("image", "POST", f"api/pictures/{_q(pic)}/save{_in(group)}", {"character": name})
+            except ApiError:
+                lost.append(pic)
+        moved = len(ids) - len(lost)
+        if lost:
+            return (f"Moved {moved} of {len(ids)} picture(s) to the Library as '{name}'. "
+                    f"Not found: {', '.join(lost)}.")
+    return f"Moved {moved} picture(s) to the Library as '{name}'."
 
 
 # ---------- 3D AI ----------
@@ -321,7 +336,7 @@ TOOLS = [
          {"staging": S, "group": G}),
     tool("image_save_pictures", image_save_pictures, "Save pictures (by id) as PNG files in a folder on this "
          "computer, to look at them or to give them to 3D AI.", {"ids": A, "folder": S}, ("ids", "folder")),
-    tool("image_approve", image_approve, "Move chosen Staging pictures (ids) to the Library under a name.",
+    tool("image_approve", image_approve, "Move chosen pictures (ids: from Staging or freshly made) to the Library under a name; says how many moved.",
          {"ids": A, "name": S, "group": G}, ("ids", "name")),
     tool("mesh_make", mesh_make, "Make 3D models (GLB, TRELLIS.2) from one picture file. Several versions of the "
          "same name go into one model in the 3D Library. About 50 s each once TRELLIS is loaded.",
