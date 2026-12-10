@@ -772,7 +772,11 @@ button.primary:disabled { opacity: 0.6; cursor: default; }
 }
 .viewer[open] { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; }
 .viewer::backdrop { background: #000; }
-.viewer img { display: block; max-width: 100%; max-height: calc(100% - 140px); object-fit: contain; border-radius: 6px; }
+/* The picture's box fills the room the buttons leave; the picture shows
+   whole inside it. Sizing the box (not the picture) also gets round WebKit
+   (Safari, the Mac app), which takes a just-made picture's size from its
+   small copy in the results grid and showed it that small. */
+.viewer img { display: block; flex: 1 1 0; min-height: 0; width: 100%; object-fit: contain; }
 .viewer-bar {
   display: grid;
   grid-template-columns: 56px 1fr 56px 1fr;
@@ -799,7 +803,7 @@ button.primary:disabled { opacity: 0.6; cursor: default; }
 @media (orientation: landscape) and (max-height: 540px) {
   .viewer { padding: 8px 12px; }
   .viewer[open] { flex-direction: row; gap: 12px; }
-  .viewer img { max-height: 100%; max-width: calc(100% - 136px); }
+  .viewer img { min-width: 0; width: auto; height: 100%; }
   .viewer-bar {
     width: 120px;
     grid-template-columns: 1fr 1fr;
