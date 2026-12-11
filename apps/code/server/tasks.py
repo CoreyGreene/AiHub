@@ -133,7 +133,78 @@ def listing() -> dict:
                 st = jobs.status(t["job"]) or {}
                 item["live"] = {"status": st.get("status"), "plan": st.get("plan"), "seconds": st.get("seconds")}
             out.append(item)
-        return {"tasks": out, "running": _running(), "current": _runner["current"]}
+        return {"tasks": out, "running": _running(), "current": _runner["current"], "start_at": start_at()}
+
+
+# ---------- Go +: the queue started later (the user, 2026-12-10: "choose how many hours to delay before a start") ----
+# The time is kept in task-queue/start-at.json, so a restart of Code AI waits on for it (resume_later). At that time
+# the queue starts as Go's Start anyway does: nobody is there to answer the memory pop-up, so the loop check's judge
+# loads only if it fits. Go, or Cancel on the page, drops it; a time missed by more than LATE_LIMIT while Code AI was
+# off is dropped too, rather than starting the queue as a surprise.
+LATE_LIMIT = 60 * 60   # s
+_later = {"thread": None}
+
+
+def _later_path():
+    return settings.folder("tasks_dir") / "start-at.json"
+
+
+def start_at() -> float | None:
+    """When Go + starts the queue (seconds since 1970), or None."""
+    try:
+        return float(json.loads(_later_path().read_text(encoding="utf-8"))["at"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def go_later(hours: float) -> dict:
+    """Start the queue this many hours from now (Go +)."""
+    hours = float(hours)
+    if not 0 < hours <= 48:
+        raise TaskError("Pick between a few minutes and 48 hours.")
+    with _lock:
+        _load()
+        if not any(_is_next(t) for t in _tasks):
+            raise TaskError("Nothing to do: every task is done or unticked.")
+        _later_path().write_text(json.dumps({"at": time.time() + hours * 3600}), encoding="utf-8")
+    _wait_later()
+    return listing()
+
+
+def cancel_later() -> dict:
+    _later_path().unlink(missing_ok=True)
+    return listing()
+
+
+def resume_later() -> None:
+    """At Code AI's start: wait on for a start time set before it stopped (dropped if long missed)."""
+    at = start_at()
+    if at is not None and time.time() - at > LATE_LIMIT:
+        cancel_later()
+    elif at is not None:
+        _wait_later()
+
+
+def _wait_later() -> None:
+    with _lock:
+        if _later["thread"] is None or not _later["thread"].is_alive():
+            _later["thread"] = threading.Thread(target=_later_loop, daemon=True)
+            _later["thread"].start()
+
+
+def _later_loop() -> None:
+    while True:
+        at = start_at()
+        if at is None:
+            return
+        if time.time() >= at:
+            _later_path().unlink(missing_ok=True)
+            try:
+                go(force=True)
+            except TaskError:
+                pass   # (nothing left to do by then)
+            return
+        time.sleep(15)
 
 
 def add(data: dict) -> dict:
@@ -330,6 +401,7 @@ def go(force: bool = False) -> dict:
             raise TaskError("Nothing to do: every task is done or unticked (Run again puts one back).")
         if _running():
             return listing()
+    _later_path().unlink(missing_ok=True)   # (Go now: a later start is no longer wanted)
     room = None if force else _judge_room(queued)
     if room and not room["fits"]:
         return {**listing(), "room": room}

@@ -220,6 +220,11 @@
       <div class="tasks-actions">
         <button id="task-add" type="button" class="button">+ Add task</button>
         <button id="tasks-go" type="button" class="primary">Go</button>
+        <button id="tasks-later" type="button" class="button" title="Start the queue later: pick how many hours from now">Go +</button>
+        <span id="tasks-later-note" class="tasks-later-note" hidden>
+          <span id="tasks-later-text" class="chip is-later"></span>
+          <button id="tasks-later-cancel" type="button" class="button small-button">Cancel start</button>
+        </span>
         <button id="tasks-stop" type="button" class="button" hidden>Stop</button>
         <button id="tasks-clear" type="button" class="button" hidden>Clear finished</button>
         <button id="tasks-clear-all" type="button" class="button" hidden>Remove all</button>
@@ -584,6 +589,23 @@
         <button id="task-remove" type="button" class="button" hidden>Remove</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- Go +: the queue started some hours from now (tasks.go_later) -->
+  <dialog id="later-dialog" class="picker task-dialog">
+    <div class="picker-head">
+      <strong>Start the queue later</strong>
+    </div>
+    <label class="later-row">Start in
+      <input id="later-hours" type="number" min="0.25" max="48" step="0.5" value="2"> hours
+    </label>
+    <p id="later-when" class="muted small"></p>
+    <p class="muted small">It starts as Start anyway does: with nobody to answer the memory pop-up, the loop check's
+      judge loads only if it fits. Go cancels it.</p>
+    <div class="task-dialog-actions">
+      <button id="later-cancel" type="button" class="button">Cancel</button>
+      <button id="later-go" type="button" class="primary">Start later</button>
+    </div>
   </dialog>
 
   <!-- Go, when the loop check's judge can't be in memory beside a task's model (tasks.go's "room") -->

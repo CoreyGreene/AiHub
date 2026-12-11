@@ -72,6 +72,10 @@ function draw(data) {
   $("tasks-go").hidden = data.running;
   $("tasks-go").disabled = !left;
   $("tasks-stop").hidden = !data.running;
+  $("tasks-later").hidden = data.running;
+  $("tasks-later").disabled = !left;
+  $("tasks-later-note").hidden = !data.start_at || data.running;
+  if (data.start_at) $("tasks-later-text").textContent = `Starts ${clock(data.start_at)}`;
   $("tasks-state").textContent = data.running ? "Working" : left ? `${left} to do` : data.tasks.length ? "All done" : "";
   $("tasks-state").className = `chip ${data.running ? "is-running" : ""}`;
   data.tasks.forEach((t, i) => list.append(row(t, i, data.tasks.length)));
@@ -326,6 +330,25 @@ function showRoom(r) {
   $("room-dialog").showModal();
 }
 $("tasks-stop").addEventListener("click", () => act(() => api("api/tasks-stop", "POST")));
+
+// Go + (the user, 2026-12-10): the queue started some hours from now; the server keeps the time (tasks.go_later).
+function clock(seconds) {
+  const d = new Date(seconds * 1000);
+  const day = d.toDateString() === new Date().toDateString() ? "" : " tomorrow";
+  return `at ${d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}${day}`;
+}
+function showLaterWhen() {
+  const hours = parseFloat($("later-hours").value);
+  $("later-when").textContent = hours > 0 ? `It starts ${clock(Date.now() / 1000 + hours * 3600)}.` : "";
+}
+$("tasks-later").addEventListener("click", () => { showLaterWhen(); $("later-dialog").showModal(); });
+$("later-hours").addEventListener("input", showLaterWhen);
+$("later-cancel").addEventListener("click", () => $("later-dialog").close());
+$("later-go").addEventListener("click", () => {
+  $("later-dialog").close();
+  act(() => api("api/tasks-go-later", "POST", { hours: parseFloat($("later-hours").value) }));
+});
+$("tasks-later-cancel").addEventListener("click", () => act(() => api("api/tasks-go-later", "DELETE")));
 
 // ---------- the pop-up: a task set up like an Ask question ----------
 

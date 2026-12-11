@@ -27,6 +27,7 @@ STARTED = str(int(time.time()))
 @asynccontextmanager
 async def lifespan(_app):
     threading.Thread(target=_hold_at_start, daemon=True).start()   # (keep_loaded: settings.json)
+    tasks.resume_later()   # (Go +'s start time, set before a restart)
     yield
 
 
@@ -163,6 +164,17 @@ async def task_go(force: bool = False) -> dict:
     """Work through the tasks still to do, one after another. If the loop check's judge won't fit beside a task's
     model, nothing starts and "room" says why (force: start anyway)."""
     return _tasks(tasks.go, force)
+
+
+@app.post("/api/tasks-go-later")
+async def task_go_later(body: dict) -> dict:
+    """Go +: {hours}: start the queue that many hours from now."""
+    return _tasks(tasks.go_later, body.get("hours", 0))
+
+
+@app.delete("/api/tasks-go-later")
+async def task_go_later_cancel() -> dict:
+    return tasks.cancel_later()
 
 
 @app.post("/api/tasks-stop")
