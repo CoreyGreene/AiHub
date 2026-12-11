@@ -126,9 +126,19 @@ def free_bytes() -> int:
     return total - used
 
 
-def fits(model_id: str) -> bool:
-    """Would this model load with headroom_gb of memory still free (beside what's loaded now)?"""
-    return free_bytes() - size(model_id) >= settings.get()["headroom_gb"] * GB
+def fits(model_id: str, headroom_gb: float | None = None) -> bool:
+    """Would this model load with headroom_gb of memory still free (beside what's loaded now)? (headroom_gb: another
+    margin than the setting's, e.g. the loop check's judge's)"""
+    headroom = settings.get()["headroom_gb"] if headroom_gb is None else headroom_gb
+    return free_bytes() - size(model_id) >= headroom * GB
+
+
+def judge_headroom() -> float:
+    """The memory left free when the loop check's judge loads beside the working model (the user, 2026-12-10: 8 GB,
+    not headroom_gb's 16: the Mac's other apps and house services leave ~38 GB beside Qwen, and the judge with 16 never
+    fit, though both ran fine with 13-17 GB to spare)."""
+    s = settings.get()
+    return float(s.get("judge_headroom_gb", s["headroom_gb"]))
 
 
 def let_go(need: int, in_use: set[str]) -> list[str]:
@@ -161,7 +171,7 @@ def ensure(model_id: str, on_stage=lambda stage: None, queue: bool = False) -> N
         _ensure(model_id, on_stage, queue)
 
 
-def beside(model_id: str) -> bool:
+def beside(model_id: str, headroom_gb: float | None = None) -> bool:
     """Have this model loaded beside the ones loaded now, letting none of them go (the loop check's second opinion,
     asked while the working model waits). Only if it's loaded already or fits with headroom_gb still free: False
     when it doesn't (nothing is loaded then), or when it fails to load."""
@@ -170,7 +180,7 @@ def beside(model_id: str) -> bool:
             with _lock:
                 _servers[model_id]["used"] = time.time()
             return True
-        if not fits(model_id):
+        if not fits(model_id, headroom_gb):
             return False
         try:
             _stop(model_id)   # one that stopped, or never finished loading
@@ -226,14 +236,17 @@ def hold_judge(model_id: str | None) -> None:
     _judge["id"] = model_id or None
 
 
-def room_for(ids: list[str]) -> dict:
+def room_for(ids: list[str], headroom_gb: float | None = None) -> dict:
     """Would these models all be in memory together with headroom_gb free, letting go of any other model for them?
     What's had: memory free now plus every loaded model's (each is either one of these or could be let go); what's
     needed: their sizes plus the headroom. {fits, have_gb, need_gb, free_gb, headroom_gb, sizes: {name: GB}}."""
     ids = [i for i in dict.fromkeys(ids) if i and settings.model(i)]
     free = free_bytes()
-    have = free + sum(size(i) for i in loaded_ids())
-    headroom = settings.get()["headroom_gb"]
+    # (only the ready ones, 2026-12-10: one still loading hasn't taken its memory yet, so it's in `free` already;
+    # counted too, a Go pressed while Qwen loaded after a restart found 57.8 GB twice and passed, and the judge then
+    # never fit)
+    have = free + sum(size(i) for i in loaded_ids() if is_ready(i))
+    headroom = settings.get()["headroom_gb"] if headroom_gb is None else headroom_gb
     need = sum(size(i) for i in ids) + headroom * GB
     gb = lambda b: round(b / GB, 1)
     return {"fits": have >= need, "have_gb": gb(have), "need_gb": gb(need), "free_gb": gb(free),

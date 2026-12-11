@@ -359,7 +359,8 @@ def _judge_room(queued: list[dict]) -> dict | None:
     for model_id in dict.fromkeys(m for t in queued for m in (t.get("research_model"), _worker(t)) if m):
         if not judge or model_id == judge:
             continue
-        last = {**models.room_for([model_id, judge]), "worker": settings.model(model_id)["name"],
+        last = {**models.room_for([model_id, judge], models.judge_headroom()),
+                "worker": settings.model(model_id)["name"],
                 "judge": settings.model(judge)["name"]}
         if not last["fits"]:
             return last
@@ -371,7 +372,7 @@ def _load_judge(task_id: str, worker: str, judge: str) -> None:
     a loop check comes instead of being loaded then. Gives up when the queue moves on or stops."""
     while _runner["current"] == task_id and not _runner["stop"]:
         if models.is_ready(worker):
-            models.beside(judge)
+            models.beside(judge, models.judge_headroom())
             return
         time.sleep(2)
 

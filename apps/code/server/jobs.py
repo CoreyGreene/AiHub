@@ -2381,7 +2381,7 @@ def _second_opinion(job_id: str, job: dict, loop: dict, lines: dict, state: dict
         why = f"there's no model '{judge}' for a second opinion"
     elif judge == job["model"]:
         why = "the second-opinion model is the one working"
-    elif not models.beside(judge):
+    elif not models.beside(judge, models.judge_headroom()):
         why = f"no room to load {jm['name']} beside it"
     else:
         _update(job_id, message=f"A thought kept coming up: asking {jm['name']} whether it's going round in "
